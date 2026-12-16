@@ -17,9 +17,11 @@
 #
 # Upstream is DSL1 with one container for all processes
 # (process.container = 'nfcore/eager:2.5.3'); the port mirrors this
-# with one [defaults] docker environment. All file paths are
-# explicit; files upstream publishes under results/ are declared
-# outputs at the same relative paths.
+# with one [defaults] conda environment built from envs/eager.yaml
+# (the upstream environment.yml package pins verbatim; env name normalized
+# to `eager`). All file
+# paths are explicit; files upstream publishes under results/ are
+# declared outputs at the same relative paths.
 # ================================================================
 
 [workflow]
@@ -221,7 +223,7 @@ single_stranded = false
 threads = 1
 memory = "7G"
 time_limit = "24h"
-environment = { docker = "nfcore/eager:2.5.3" }
+environment = { conda = "envs/eager.yaml" }
 
 # Non-default upstream branches (all gated off by default, mirroring the
 # upstream params): see rules/branches.oxoflow.

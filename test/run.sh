@@ -12,6 +12,13 @@ OXO=${OXO:-oxo-flow}
 # from a clean slate.
 rm -rf results .oxo-flow logs
 
+echo "==> env spec name guard (oxo-flow derives the conda env name from name:)"
+env_name=$(awk '/^name:/{sub(/^name:[[:space:]]*/, ""); print; exit}' envs/eager.yaml)
+if [ -z "$env_name" ] || ! printf '%s\n' "$env_name" | grep -qE '^[A-Za-z0-9_-]+$'; then
+  echo "envs/eager.yaml name '$env_name' is invalid for oxo-flow (allowed: A-Za-z0-9_-)" >&2
+  exit 1
+fi
+
 echo "==> validate"
 "$OXO" validate main.oxoflow
 

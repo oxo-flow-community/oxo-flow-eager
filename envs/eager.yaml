@@ -1,6 +1,10 @@
 # You can use this file to create a conda environment for this pipeline:
 #   conda env create -f environment.yml
-name: nf-core-eager-2.5.3
+# Environment name normalized from upstream's "nf-core-eager-2.5.3" to
+# "eager": oxo-flow derives the env directory name from this field and
+# allows only [A-Za-z0-9_-]. The package pins below are the upstream
+# nf-core/eager 2.5.3 environment.yml verbatim.
+name: eager
 channels:
   - conda-forge
   - bioconda
