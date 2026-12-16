@@ -17,10 +17,12 @@ fastp poly-G complexity filter, AdapterRemoval adapter clipping and read
 merging, BWA aln mapping with ancient-DNA parameters, picard MarkDuplicates
 (or DeDup) deduplication, preseq library-complexity curves, DamageProfiler
 damage-pattern estimation, Qualimap BAM QC, optional pileupCaller genotyping
-with eigenstrat SNP coverage, and a final MultiQC report. Every rule runs the
-same pinned tool versions as the upstream pipeline, from the same exact-pinned
-conda environment (`envs/eager.yaml`), so `results/` is reproducible from the
-same input.
+with eigenstrat SNP coverage, and a final MultiQC report. The default
+processing path runs the same pinned tool versions as the upstream pipeline,
+from the same exact-pinned conda environment (`envs/eager.yaml`), so `results/`
+is reproducible from the same input. Optional non-default branches that relied
+on container-absolute helper paths are scoped out of the conda backend (see
+**Tools** below).
 
 ## Installation
 
@@ -96,17 +98,24 @@ Derived from `main.oxoflow`:
   (`bwa_aln`); the reference-index and MultiQC rules use up to 8 GB
   (`make_seq_dict`, `make_bwa_index`, `multiqc`); the base-process default
   is 1 CPU / 7 GB / 24 h. Memory scales with the number of samples.
-- **Tools** — every rule runs in a **single conda environment** defined by
-  `envs/eager.yaml` (the exact nf-core/eager 2.5.3 package pins from the
-  upstream `environment.yml`), so you need **conda/mamba** at runtime — the
-  engine creates the environment from the spec on first use, and the bench
-  pre-builds it login-side. **Docker is no longer required** on the default
-  path; the same pinned tools are installed from the conda environment
-  instead of the `nfcore/eager:2.5.3` container. The spec's `name:` is
-  normalized to `eager` because oxo-flow derives the env directory name from
-  it and allows only `[A-Za-z0-9_-]` (upstream's `nf-core-eager-2.5.3`
-  contains dots). `validate`, `lint` and `dry-run` need no environment — only
-  a real run does.
+- **Tools** — the default processing path runs in a **single conda
+  environment** defined by `envs/eager.yaml` (the exact nf-core/eager 2.5.3
+  package pins from the upstream `environment.yml`), so you need **conda** at
+  runtime — the engine creates the environment from the spec on first use,
+  and the bench pre-builds it login-side. **Docker is no longer required** on
+  the default path; the same pinned tools are installed from the conda
+  environment instead of the `nfcore/eager:2.5.3` container. The spec's
+  `name:` is normalized to `eager` because oxo-flow derives the env
+  directory name from it and allows only `[A-Za-z0-9_-]` (upstream's
+  `nf-core-eager-2.5.3` contains dots). `validate`, `lint` and `dry-run` need
+  no environment — only a real run does.
+  **Conda-backend scope:** optional non-default branches that hardcode paths
+  from the `nfcore/eager:2.5.3` container or call helper scripts not shipped
+  in `envs/eager.yaml` are not supported under the conda backend — notably
+  `endor_spy` (`/opt/conda/envs/nf-core-eager-2.5.3env/bin/endorS.py`),
+  `nuclear_contamination` (`.../contaminationX`), and the `sexdeterrmine*` /
+  `extract_map_reads.py` helpers. Their gates default off; run those branches
+  with the upstream container/helper scripts or leave them off.
 
 ## Usage
 
@@ -145,12 +154,14 @@ Key config knobs (all upstream defaults; `KEY=VALUE` overrides work):
 
 Ported from **[nf-core/eager](https://github.com/nf-core/eager)**, version
 `2.5.3` (MIT license), commit
-`3f9d64ced5e287391bcd5517a0c40153a01268e5`. The port runs one conda
-environment for all rules (`environment = { conda = "envs/eager.yaml" }`)
-with the same pinned tool versions as upstream's `nfcore/eager:2.5.3`
-container (`envs/eager.yaml` carries the upstream `environment.yml` package
-pins verbatim; the environment `name:` is normalized to `eager` for
-oxo-flow's env naming rules).
+`3f9d64ced5e287391bcd5517a0c40153a01268e5`. The port runs its default
+processing path in one conda environment (`environment = { conda =
+"envs/eager.yaml" }`) with the same pinned tool versions as upstream's
+`nfcore/eager:2.5.3` container (`envs/eager.yaml` carries the upstream
+`environment.yml` package pins verbatim; the environment `name:` is
+normalized to `eager` for oxo-flow's env naming rules). Optional non-default
+branches that relied on container-absolute helper paths are scoped out of the
+conda backend (see **Tools** above).
 Created 2026-08-15; this workflow may lag behind upstream releases. See
 [NOTICE.md](NOTICE.md) for attribution.
 
