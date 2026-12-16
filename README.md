@@ -18,8 +18,9 @@ merging, BWA aln mapping with ancient-DNA parameters, picard MarkDuplicates
 (or DeDup) deduplication, preseq library-complexity curves, DamageProfiler
 damage-pattern estimation, Qualimap BAM QC, optional pileupCaller genotyping
 with eigenstrat SNP coverage, and a final MultiQC report. Every rule runs the
-same pinned tool versions as the upstream pipeline, in the same container, so
-`results/` is reproducible from the same input.
+same pinned tool versions as the upstream pipeline, from the same exact-pinned
+conda environment (`envs/eager.yaml`), so `results/` is reproducible from the
+same input.
 
 ## Installation
 
@@ -95,13 +96,17 @@ Derived from `main.oxoflow`:
   (`bwa_aln`); the reference-index and MultiQC rules use up to 8 GB
   (`make_seq_dict`, `make_bwa_index`, `multiqc`); the base-process default
   is 1 CPU / 7 GB / 24 h. Memory scales with the number of samples.
-- **Tools** — the workflow runs every rule in a **single Docker container
-  with a pinned image**, `nfcore/eager:2.5.3` (one image for all rules,
-  matching upstream's `process.container`), so you need **Docker** (or
-  Singularity, via oxo-flow's container support) at runtime. No manual
-  conda environment setup: the container bundles the pinned conda tools
-  documented in `envs/eager.yaml` (the upstream `environment.yml` verbatim).
-  `validate`, `lint` and `dry-run` need no container — only a real run does.
+- **Tools** — every rule runs in a **single conda environment** defined by
+  `envs/eager.yaml` (the exact nf-core/eager 2.5.3 package pins from the
+  upstream `environment.yml`), so you need **conda/mamba** at runtime — the
+  engine creates the environment from the spec on first use, and the bench
+  pre-builds it login-side. **Docker is no longer required** on the default
+  path; the same pinned tools are installed from the conda environment
+  instead of the `nfcore/eager:2.5.3` container. The spec's `name:` is
+  normalized to `eager` because oxo-flow derives the env directory name from
+  it and allows only `[A-Za-z0-9_-]` (upstream's `nf-core-eager-2.5.3`
+  contains dots). `validate`, `lint` and `dry-run` need no environment — only
+  a real run does.
 
 ## Usage
 
@@ -140,10 +145,12 @@ Key config knobs (all upstream defaults; `KEY=VALUE` overrides work):
 
 Ported from **[nf-core/eager](https://github.com/nf-core/eager)**, version
 `2.5.3` (MIT license), commit
-`3f9d64ced5e287391bcd5517a0c40153a01268e5`. The port runs the same single
-container as upstream (`nfcore/eager:2.5.3`, one image for all processes,
-matching upstream's `process.container`) with the same pinned conda tool
-versions (`envs/eager.yaml` is the upstream `environment.yml` verbatim).
+`3f9d64ced5e287391bcd5517a0c40153a01268e5`. The port runs one conda
+environment for all rules (`environment = { conda = "envs/eager.yaml" }`)
+with the same pinned tool versions as upstream's `nfcore/eager:2.5.3`
+container (`envs/eager.yaml` carries the upstream `environment.yml` package
+pins verbatim; the environment `name:` is normalized to `eager` for
+oxo-flow's env naming rules).
 Created 2026-08-15; this workflow may lag behind upstream releases. See
 [NOTICE.md](NOTICE.md) for attribution.
 
@@ -161,7 +168,8 @@ metagenomic screening chain (bbduk complexity filter, kraken, kraken_parse,
 kraken_merge, malt, maltextract; note the old "needs the upstream's bundled
 MALT install (no conda package)" exclusion reason was wrong — the upstream
 `environment.yml` pins `bioconda::malt=0.61` and `bioconda::hops=0.35`, so
-MALT and MaltExtract ship inside the pinned `nfcore/eager:2.5.3` container).
+MALT and MaltExtract are provided by the pinned conda environment
+`envs/eager.yaml`, matching the `nfcore/eager:2.5.3` container).
 The multi-lane raw-level merges (`lanemerge`, `lanemerge_hostremoval_fastq`)
 are ported as a gated mode (`run_lanemerge`, off by default) built on the
 `input_groups` engine primitive (Traitome/oxo-flow#231, oxo-flow >= 0.16.0) —
@@ -360,7 +368,7 @@ Runs `validate`, `lint` (warnings acceptable, errors not), a `dry-run`
 that must execute, and a debug check that no literal `{wildcards}` leak
 into expanded commands. CI runs the same script on every push.
 
-## Live verification (tx-ubuntu, oxo-flow 0.14.1, eager docker image 2.5.3)
+## Live verification (tx-ubuntu, oxo-flow 0.14.1, eager docker image 2.5.3; historical container-based run)
 
 All 14 branch smoke steps live-passed on the mini fixture:
 

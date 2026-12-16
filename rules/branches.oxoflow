@@ -7,7 +7,7 @@ name = "branches"
 # Upstream main.nf branch processes gated on params; the port mirrors
 # each `when:` with an oxo-flow `when = "config.<flag>"` and ships the
 # flags in [config] (defaults = upstream defaults, i.e. all off).
-# All rules run in the single upstream image via [defaults] docker.
+# All rules run in the single conda environment (envs/eager.yaml) via [defaults] conda.
 #
 # Ported here (were listed as excluded):
 #   unzip_reference, bwamem, make_bt2_index, bowtie2, circulargenerator,
