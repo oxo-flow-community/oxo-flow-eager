@@ -842,6 +842,13 @@ if [ "{config.genotyping_source}" != "raw" ]; then
   echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
   exit 1
 fi
+case "{config.angsd_glformat}" in
+  1|4) ;;
+  *)
+    echo "[oxo-flow-eager] error: unsupported angsd_glformat '{config.angsd_glformat}': this port declares results/genotyping/{sample}.angsd.glf.gz, which real ANGSD writes for -doGlF 1 and 4 only. Format 2 (beagle) writes .beagle.gz instead; use angsd_glformat=1 or 4." >&2
+    exit 1
+    ;;
+esac
 ROOT=$PWD
 mkdir -p results/genotyping
 cd results/genotyping

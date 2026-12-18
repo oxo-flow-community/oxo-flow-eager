@@ -166,6 +166,8 @@ freebayes_p = 1
 freebayes_C = 2
 freebayes_g_arg = ""
 angsd_glmodel = "1"
+# Only "1" (binary GLF) and "4" (text GLF) are wired: both make real
+# ANGSD write the declared {sample}.angsd.glf.gz; other formats fail fast.
 angsd_glformat = "4"
 angsd_majorminor_arg = ""
 angsd_fasta_arg = ""

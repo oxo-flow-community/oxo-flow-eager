@@ -373,7 +373,7 @@ def do_circulargenerator(args):
         name = fields[0] if fields else ""
         if target and target in name:
             if len(seq) < ext_n:
-                print("stub circulargenerator: cannot extend sequence with a value longer than the actual sequence",
+                print("stub circulargenerator: You cannot extend your sequence with a value longer than your actual sequence.",
                       file=sys.stderr)
                 sys.exit(1)
             matched.append(name)

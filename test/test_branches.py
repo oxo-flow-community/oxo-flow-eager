@@ -651,6 +651,18 @@ def mapper_matrix(sb):
        and mlens == [400, 400, 400],
        f"stub circulargenerator multi-match must elongate all matching records: lens={mlens}")
 
+    # Matched sequence shorter than -e: real Java tool aborts; stub mirrors.
+    cg_short = sb.path("stub-cg-short")
+    cg_short.mkdir(parents=True, exist_ok=True)
+    (cg_short / "reference.fa").write_text(">chr10 short\nACGTACGT\n")
+    rshort = subprocess.run(
+        [str(sb.stubbin / "circulargenerator"), "-e", "100", "-i", "reference.fa", "-s", "chr1"],
+        cwd=cg_short, env=clean_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True)
+    ok(rshort.returncode != 0
+       and "longer than your actual sequence" in rshort.stderr,
+       f"stub circulargenerator must fail when matched sequence is shorter than -e: rc={rshort.returncode} stderr={rshort.stderr}")
+
     sb.clean()
     res, _ = sb.run("mapper=circularmapper", target="circulargenerator",
                     expect=1, label="circulargenerator missing target fail-fast")
@@ -1266,6 +1278,16 @@ def config_value_guards(sb):
                     label="pileupcaller missing files guard")
     ok("must supply a bed file and a snp file" in res.stdout.lower(),
        "pileupcaller missing bed/snp guard message missing")
+
+    # ANGSD format guard: doGlF 2 writes .beagle.gz, not the declared .glf.gz.
+    sb.clean()
+    res, _ = sb.run("run_genotyping=true", "genotyping_tool=angsd",
+                    "angsd_glformat=2", target="genotyping_angsd_cohort_S1",
+                    expect=1, label="angsd unsupported glformat=2")
+    ok("unsupported angsd_glformat '2'" in res.stdout
+       and ".beagle.gz" in res.stdout
+       and "angsd_glformat=1 or 4" in res.stdout,
+       f"angsd_glformat=2 must fail fast with a clear beagle/glf error: {res.stdout[-800:]}")
 
     # Fail-closed BAM validation: when samtools quickcheck rejects the BAM,
     # the rule must exit 1 and never call mpileup/pileupCaller.
