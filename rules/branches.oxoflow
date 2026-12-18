@@ -34,9 +34,11 @@ name = "branches"
 #
 # lanemerge / lanemerge_hostremoval_fastq are ported in main.oxoflow as
 # the gated raw-level lane merge (run_lanemerge, input_groups #231):
-# the merged pair feeds adapter_removal AND this file's
-# hostremoval_input_fastq (which switches to it via an existence check,
-# mirroring upstream's ch_fastqlanemerge_for_hostremovalfastq).
+# the merged pair is staged into the canonical read-input pair
+# (results/read_input/) and feeds adapter_removal, fastp, mapping and
+# this file's hostremoval_input_fastq (no existence-check switches).
+# All mappers share the canonical mapped-BAM contract
+# results/mapping/bwa/{sample}_PE.mapped.bam (+ .bai).
 #
 # NOT ported (structural, with reasons):
 #   - library_merge / additional_library_merge / seqtype_merge:
@@ -64,14 +66,19 @@ name = "branches"
 # ------------------------------------------------------------------
 [[rules]]
 name = "unzip_reference"
-description = "Decompress a .gz reference FASTA (upstream conditional unzip_reference)"
+description = "Decompress a .gz reference FASTA and index it (upstream conditional unzip_reference)"
 when = "config.unzip_reference"
 input = ["{config.fasta}"]
-output = ["results/reference_genome/fasta_index/reference.fa"]
+output = [
+    "results/reference_genome/fasta_index/reference.fa",
+    "results/reference_genome/fasta_index/reference.fa.fai",
+]
 shell = '''
 set -euo pipefail
 mkdir -p results/reference_genome/fasta_index
+rm -f results/reference_genome/fasta_index/reference.fa results/reference_genome/fasta_index/reference.fa.fai
 gunzip -c "{input[0]}" > results/reference_genome/fasta_index/reference.fa
+samtools faidx results/reference_genome/fasta_index/reference.fa
 '''
 tags = ["reference"]
 
@@ -82,30 +89,75 @@ time_limit = "4h"
 
 # ------------------------------------------------------------------
 # B2  BWAMEM — bwa mem mapper branch (params.mapper = 'bwamem').
-#     The bwa index is the default-path R3 make_bwa_index output
-#     (results/reference_genome/bwa_index/BWAIndex/, the upstream eager
-#     layout); the rule declares the .bwt so the producer edge exists
-#     (live: bwa "fail to locate the index files" when the rule ran
-#     without its index).
+#     Every mapper writes the canonical mapped-BAM contract
+#     results/mapping/bwa/{sample}_PE.mapped.bam (+ .bai), so all
+#     downstream rules (flagstat, markduplicates/dedup, preseq,
+#     damageprofiler, qualimap, filtering, genotyping...) consume it
+#     unchanged. _noar variants map the pre-AR pair (paired-end) when
+#     skip_adapterremoval=true; the default variants map the collapsed
+#     AdapterRemoval reads single-end, mirroring upstream's branch matrix.
 # ------------------------------------------------------------------
 [[rules]]
 name = "bwamem"
-description = "bwa mem mapping (upstream bwamem, mapper = 'bwamem')"
-when = "config.mapper == 'bwamem'"
+description = "bwa mem mapping on collapsed AdapterRemoval reads (upstream bwamem, mapper = 'bwamem')"
+when = "config.mapper == 'bwamem' && !config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam)"
 input = [
-    "test/fixtures/raw/{sample}_R1.fastq.gz",
-    "test/fixtures/raw/{sample}_R2.fastq.gz",
-    "results/reference_genome/bwa_index/BWAIndex/reference.fa.bwt",
+    "results/adapterremoval/output/{sample}_R1_L{config.lane}.pe.combined.fq.gz",
+    "results/reference_genome/bwa_index/BWAIndex/reference.fa",
 ]
 output = [
-    "results/mapping/bwa/{sample}.mapped.bam",
-    "results/mapping/bwa/{sample}.mapped.bam.bai",
+    "results/mapping/bwa/{sample}_PE.mapped.bam",
+    "results/mapping/bwa/{sample}_PE.mapped.bam.bai",
 ]
 shell = '''
 set -euo pipefail
+ROOT=$PWD
+if [ "{config.skip_collapse}" = "true" ]; then
+  echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port." >&2
+  exit 1
+fi
+SORT_THREADS=$(( {threads} - 1 ))
+if [ "$SORT_THREADS" -lt 1 ]; then SORT_THREADS=1; fi
 mkdir -p results/mapping/bwa
-bwa mem -t {threads} "results/reference_genome/bwa_index/BWAIndex/reference.fa" "{input[0]}" "{input[1]}" -R "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-PE" | samtools sort -@ {threads} -O bam - > "results/mapping/bwa/{sample}.mapped.bam"
-samtools index "results/mapping/bwa/{sample}.mapped.bam"
+cd results/mapping/bwa
+rm -f {sample}_PE.mapped.bam {sample}_PE.mapped.bam.bai
+bwa mem -t {threads} -R "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$ROOT/{input[1]}" "$ROOT/{input[0]}" | samtools sort -@ "$SORT_THREADS" -O bam - > {sample}_PE.mapped.bam
+samtools index {sample}_PE.mapped.bam
+'''
+tags = ["mapping"]
+
+[rules.resources]
+threads = 4
+memory = "4G"
+time_limit = "24h"
+
+[[rules]]
+name = "bwamem_noar"
+description = "bwa mem paired-end mapping when skip_adapterremoval=true (upstream bwamem)"
+when = "config.mapper == 'bwamem' && config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam)"
+input = [
+    "results/pre_ar_reads/{sample}_R1.fastq.gz",
+    "results/pre_ar_reads/{sample}_R2.fastq.gz",
+    "results/reference_genome/bwa_index/BWAIndex/reference.fa",
+]
+output = [
+    "results/mapping/bwa/{sample}_PE.mapped.bam",
+    "results/mapping/bwa/{sample}_PE.mapped.bam.bai",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+if [ "{config.skip_collapse}" = "true" ]; then
+  echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port." >&2
+  exit 1
+fi
+SORT_THREADS=$(( {threads} - 1 ))
+if [ "$SORT_THREADS" -lt 1 ]; then SORT_THREADS=1; fi
+mkdir -p results/mapping/bwa
+cd results/mapping/bwa
+rm -f {sample}_PE.mapped.bam {sample}_PE.mapped.bam.bai
+bwa mem -t {threads} -R "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$ROOT/{input[2]}" "$ROOT/{input[0]}" "$ROOT/{input[1]}" | samtools sort -@ "$SORT_THREADS" -O bam - > {sample}_PE.mapped.bam
+samtools index {sample}_PE.mapped.bam
 '''
 tags = ["mapping"]
 
@@ -127,6 +179,7 @@ shell = '''
 set -euo pipefail
 mkdir -p results/reference_genome/bt2_index
 cd results/reference_genome/bt2_index
+rm -f reference.1.bt2 reference.2.bt2 reference.3.bt2 reference.4.bt2 reference.rev.1.bt2 reference.rev.2.bt2
 bowtie2-build "$OLDPWD/{input[0]}" reference
 '''
 tags = ["reference"]
@@ -138,25 +191,70 @@ time_limit = "8h"
 
 # ------------------------------------------------------------------
 # B4  BOWTIE2 — bowtie2 mapper branch (params.mapper = 'bowtie2').
+#     Collapsed AdapterRemoval reads are mapped single-end (-U);
+#     skip_adapterremoval maps the pre-AR pair (-1/-2). Read-group
+#     metadata is emitted (--rg-id/--rg) so variant downstream tools
+#     accept the alignments.
 # ------------------------------------------------------------------
 [[rules]]
 name = "bowtie2"
-description = "bowtie2 mapping (upstream bowtie2, mapper = 'bowtie2')"
-when = "config.mapper == 'bowtie2'"
+description = "bowtie2 mapping on collapsed AdapterRemoval reads (upstream bowtie2, mapper = 'bowtie2')"
+when = "config.mapper == 'bowtie2' && !config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam)"
 input = [
-    "test/fixtures/raw/{sample}_R1.fastq.gz",
-    "test/fixtures/raw/{sample}_R2.fastq.gz",
+    "results/adapterremoval/output/{sample}_R1_L{config.lane}.pe.combined.fq.gz",
     "results/reference_genome/bt2_index/reference.1.bt2",
 ]
 output = [
-    "results/mapping/bt2/{sample}.mapped.bam",
-    "results/mapping/bt2/{sample}.mapped.bam.bai",
+    "results/mapping/bwa/{sample}_PE.mapped.bam",
+    "results/mapping/bwa/{sample}_PE.mapped.bam.bai",
 ]
 shell = '''
 set -euo pipefail
-mkdir -p results/mapping/bt2
-bowtie2 -x results/reference_genome/bt2_index/reference -1 "{input[0]}" -2 "{input[1]}" {config.bt2_preset} -p {threads} 2> "results/mapping/bt2/{sample}_bt2.log" | samtools sort -@ {threads} -O bam - > "results/mapping/bt2/{sample}.mapped.bam"
-samtools index "results/mapping/bt2/{sample}.mapped.bam"
+ROOT=$PWD
+if [ "{config.skip_collapse}" = "true" ]; then
+  echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port." >&2
+  exit 1
+fi
+SORT_THREADS=$(( {threads} - 1 ))
+if [ "$SORT_THREADS" -lt 1 ]; then SORT_THREADS=1; fi
+mkdir -p results/mapping/bwa results/mapping/bt2
+rm -f results/mapping/bwa/{sample}_PE.mapped.bam results/mapping/bwa/{sample}_PE.mapped.bam.bai results/mapping/bt2/{sample}_bt2.log
+bowtie2 -x results/reference_genome/bt2_index/reference -U "$ROOT/{input[0]}" --rg-id ILLUMINA-{sample}_{sample} --rg SM:{sample} --rg LB:{sample} --rg PL:illumina --rg PU:ILLUMINA-{sample}-{config.seqtype} {config.bt2_preset} -p {threads} 2> results/mapping/bt2/{sample}_bt2.log | samtools sort -@ "$SORT_THREADS" -O bam - > results/mapping/bwa/{sample}_PE.mapped.bam
+samtools index results/mapping/bwa/{sample}_PE.mapped.bam
+'''
+tags = ["mapping"]
+
+[rules.resources]
+threads = 4
+memory = "4G"
+time_limit = "24h"
+
+[[rules]]
+name = "bowtie2_noar"
+description = "bowtie2 paired-end mapping when skip_adapterremoval=true (upstream bowtie2)"
+when = "config.mapper == 'bowtie2' && config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam)"
+input = [
+    "results/pre_ar_reads/{sample}_R1.fastq.gz",
+    "results/pre_ar_reads/{sample}_R2.fastq.gz",
+    "results/reference_genome/bt2_index/reference.1.bt2",
+]
+output = [
+    "results/mapping/bwa/{sample}_PE.mapped.bam",
+    "results/mapping/bwa/{sample}_PE.mapped.bam.bai",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+if [ "{config.skip_collapse}" = "true" ]; then
+  echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port." >&2
+  exit 1
+fi
+SORT_THREADS=$(( {threads} - 1 ))
+if [ "$SORT_THREADS" -lt 1 ]; then SORT_THREADS=1; fi
+mkdir -p results/mapping/bwa results/mapping/bt2
+rm -f results/mapping/bwa/{sample}_PE.mapped.bam results/mapping/bwa/{sample}_PE.mapped.bam.bai results/mapping/bt2/{sample}_bt2.log
+bowtie2 -x results/reference_genome/bt2_index/reference -1 "$ROOT/{input[0]}" -2 "$ROOT/{input[1]}" --rg-id ILLUMINA-{sample}_{sample} --rg SM:{sample} --rg LB:{sample} --rg PL:illumina --rg PU:ILLUMINA-{sample}-{config.seqtype} {config.bt2_preset} -p {threads} 2> results/mapping/bt2/{sample}_bt2.log | samtools sort -@ "$SORT_THREADS" -O bam - > results/mapping/bwa/{sample}_PE.mapped.bam
+samtools index results/mapping/bwa/{sample}_PE.mapped.bam
 '''
 tags = ["mapping"]
 
@@ -167,20 +265,31 @@ time_limit = "24h"
 
 # ------------------------------------------------------------------
 # B5/B6  CIRCULARGENERATOR / CIRCULARMAPPER — circular reference branch
-#        (params.mapper = 'circularmapper').
+#        (params.mapper = 'circularmapper'). Default maps collapsed reads
+#        with samse; _noar maps the pre-AR pair with sampe.
 # ------------------------------------------------------------------
 [[rules]]
 name = "circulargenerator"
 description = "Elongate the circular reference + bwa index (upstream circulargenerator)"
 when = "config.mapper == 'circularmapper'"
 input = ["results/reference_genome/fasta_index/reference.fa"]
-output = ["results/reference_genome/circularmapper_index/reference.fa_100.elongated"]
+output = ["results/reference_genome/circularmapper_index/reference.fa_{config.circularextension}_elongated"]
 shell = '''
 set -euo pipefail
 mkdir -p results/reference_genome/circularmapper_index
 cd results/reference_genome/circularmapper_index
-circulargenerator -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e {config.circularextension} -i "$OLDPWD/{input[0]}" -s {config.circulartarget}
-bwa index "reference.fa_{config.circularextension}.elongated"
+rm -f "reference.fa_{config.circularextension}_elongated" "reference.fa_{config.circularextension}_elongated".* reference.fa
+# circulargenerator writes next to its input as <input>_<ext>_elongated;
+# copy the reference into the workdir so the declared output path is exact
+# (the real tool exits 0 without writing when the target sequence is absent).
+cp "$OLDPWD/{input[0]}" reference.fa
+circulargenerator -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e {config.circularextension} -i reference.fa -s {config.circulartarget}
+if [ ! -s "reference.fa_{config.circularextension}_elongated" ]; then
+  echo "[oxo-flow-eager] error: circulargenerator wrote no elongated reference for target '{config.circulartarget}' (target contig missing from the reference?)" >&2
+  exit 1
+fi
+bwa index "reference.fa_{config.circularextension}_elongated"
+rm -f reference.fa
 '''
 tags = ["reference"]
 
@@ -191,25 +300,82 @@ time_limit = "4h"
 
 [[rules]]
 name = "circularmapper"
-description = "bwa aln + realignsamfile on the elongated reference (upstream circularmapper)"
-when = "config.mapper == 'circularmapper'"
-input = ["test/fixtures/raw/{sample}_R1.fastq.gz", "test/fixtures/raw/{sample}_R2.fastq.gz"]
+description = "bwa aln + realignsamfile on the elongated reference, collapsed reads (upstream circularmapper)"
+when = "config.mapper == 'circularmapper' && !config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam)"
+input = [
+    "results/adapterremoval/output/{sample}_R1_L{config.lane}.pe.combined.fq.gz",
+    "results/reference_genome/circularmapper_index/reference.fa_{config.circularextension}_elongated",
+    "results/reference_genome/fasta_index/reference.fa",
+]
 output = [
-    "results/mapping/circularmapper/{sample}.mapped.bam",
-    "results/mapping/circularmapper/{sample}.mapped.bam.bai",
+    "results/mapping/bwa/{sample}_PE.mapped.bam",
+    "results/mapping/bwa/{sample}_PE.mapped.bam.bai",
 ]
 shell = '''
 set -euo pipefail
-mkdir -p results/mapping/circularmapper
-cd results/mapping/circularmapper
-ELONG="$OLDPWD/results/reference_genome/circularmapper_index/reference.fa_{config.circularextension}.elongated"
+ROOT=$PWD
+if [ "{config.skip_collapse}" = "true" ]; then
+  echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port." >&2
+  exit 1
+fi
+SORT_THREADS=$(( {threads} - 1 ))
+if [ "$SORT_THREADS" -lt 1 ]; then SORT_THREADS=1; fi
+mkdir -p results/mapping/bwa
+cd results/mapping/bwa
+rm -f {sample}_PE.mapped.bam {sample}_PE.mapped.bam.bai {sample}.sai tmp.out tmp_realigned.bam
+ELONG="$ROOT/{input[1]}"
+REF="$ROOT/{input[2]}"
 FILTER="{config.circularfilter_arg}"
-bwa aln -t {threads} "$ELONG" "$OLDPWD/{input[0]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f {sample}.r1.sai
-bwa aln -t {threads} "$ELONG" "$OLDPWD/{input[1]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f {sample}.r2.sai
-bwa sampe -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-PE" "$ELONG" {sample}.r1.sai {sample}.r2.sai "$OLDPWD/{input[0]}" "$OLDPWD/{input[1]}" > tmp.out
-realignsamfile -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e {config.circularextension} -i tmp.out -r "$OLDPWD/results/reference_genome/fasta_index/reference.fa" $FILTER
-samtools sort -@ {threads} -O bam tmp_realigned.bam > {sample}.mapped.bam
-samtools index {sample}.mapped.bam
+bwa aln -t {threads} "$ELONG" "$ROOT/{input[0]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f {sample}.sai
+bwa samse -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$ELONG" {sample}.sai "$ROOT/{input[0]}" > tmp.out
+# shellcheck disable=SC2086
+realignsamfile -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e {config.circularextension} -i tmp.out -r "$REF" $FILTER
+samtools sort -@ "$SORT_THREADS" -O bam tmp_realigned.bam > {sample}_PE.mapped.bam
+samtools index {sample}_PE.mapped.bam
+'''
+tags = ["mapping"]
+
+[rules.resources]
+threads = 4
+memory = "4G"
+time_limit = "24h"
+
+[[rules]]
+name = "circularmapper_noar"
+description = "bwa aln + realignsamfile on the elongated reference, paired-end when skip_adapterremoval=true (upstream circularmapper)"
+when = "config.mapper == 'circularmapper' && config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam)"
+input = [
+    "results/pre_ar_reads/{sample}_R1.fastq.gz",
+    "results/pre_ar_reads/{sample}_R2.fastq.gz",
+    "results/reference_genome/circularmapper_index/reference.fa_{config.circularextension}_elongated",
+    "results/reference_genome/fasta_index/reference.fa",
+]
+output = [
+    "results/mapping/bwa/{sample}_PE.mapped.bam",
+    "results/mapping/bwa/{sample}_PE.mapped.bam.bai",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+if [ "{config.skip_collapse}" = "true" ]; then
+  echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port." >&2
+  exit 1
+fi
+SORT_THREADS=$(( {threads} - 1 ))
+if [ "$SORT_THREADS" -lt 1 ]; then SORT_THREADS=1; fi
+mkdir -p results/mapping/bwa
+cd results/mapping/bwa
+rm -f {sample}_PE.mapped.bam {sample}_PE.mapped.bam.bai {sample}.r1.sai {sample}.r2.sai tmp.out tmp_realigned.bam
+ELONG="$ROOT/{input[2]}"
+REF="$ROOT/{input[3]}"
+FILTER="{config.circularfilter_arg}"
+bwa aln -t {threads} "$ELONG" "$ROOT/{input[0]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f {sample}.r1.sai
+bwa aln -t {threads} "$ELONG" "$ROOT/{input[1]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f {sample}.r2.sai
+bwa sampe -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$ELONG" {sample}.r1.sai {sample}.r2.sai "$ROOT/{input[0]}" "$ROOT/{input[1]}" > tmp.out
+# shellcheck disable=SC2086
+realignsamfile -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e {config.circularextension} -i tmp.out -r "$REF" $FILTER
+samtools sort -@ "$SORT_THREADS" -O bam tmp_realigned.bam > {sample}_PE.mapped.bam
+samtools index {sample}_PE.mapped.bam
 '''
 tags = ["mapping"]
 
@@ -222,16 +388,11 @@ time_limit = "24h"
 # B7  CONVERT_BAM — BAM-to-FASTQ mode (upstream convertBam,
 #     params.run_convertinputbam). Gate: bam_input && run_convertinputbam
 #     (indexinputbam B8 takes bam_input alone). Emits a PAIR (R1+R2)
-#     that feeds the preprocessing chain (fastqc_baminput twin +
-#     adapter_removal precedence branch + fastp precedence branch) —
-#     upstream wires the converted reads into both
-#     ch_convertbam_for_fastp and ch_convertbam_for_fastqc (main.nf
-#     620-700). Deviation: upstream's convertBam is SE-only (`samtools
-#     fastq | pigz` interleaved); the port is pure-PE, so the extraction
-#     runs `samtools collate | samtools fastq -1/-2` (unique-QNAME
-#     collation; samtools fastq emits one pair per distinct QNAME).
-#     samtools fastq -1/-2 write FILES (not stdout), so the rule writes
-#     plain tmp files and pigz's them to the final names.
+#     that is staged into the canonical read-input pair by
+#     input_reads_convert, so FastQC / fastp / AdapterRemoval / mapping
+#     consume the converted reads without existence-check branching.
+#     Deviation: upstream's convertBam is SE-only; the port is pure-PE,
+#     so extraction runs `samtools collate | samtools fastq -1/-2`.
 # ------------------------------------------------------------------
 [[rules]]
 name = "convert_bam"
@@ -243,6 +404,9 @@ shell = '''
 set -euo pipefail
 ROOT=$PWD
 mkdir -p results/convert_bam
+rm -f results/convert_bam/{sample}_R1.tmp.fastq results/convert_bam/{sample}_R1.tmp.fastq.gz \
+      results/convert_bam/{sample}_R2.tmp.fastq results/convert_bam/{sample}_R2.tmp.fastq.gz \
+      results/convert_bam/{sample}_R1.fastq.gz results/convert_bam/{sample}_R2.fastq.gz
 # collate needs a tmp-prefix argument; -O streams to stdout. -n keeps
 # read names, -F 0x900 drops secondary/supplementary alignments
 # (samtools fastq defaults, as upstream's convertBam shape).
@@ -252,6 +416,7 @@ pigz -p {threads} "$ROOT/results/convert_bam/{sample}_R1.tmp.fastq"
 pigz -p {threads} "$ROOT/results/convert_bam/{sample}_R2.tmp.fastq"
 mv "$ROOT/results/convert_bam/{sample}_R1.tmp.fastq.gz" "results/convert_bam/{sample}_R1.fastq.gz"
 mv "$ROOT/results/convert_bam/{sample}_R2.tmp.fastq.gz" "results/convert_bam/{sample}_R2.fastq.gz"
+rm -f results/convert_bam/{sample}.collate_tmp*
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -262,11 +427,11 @@ time_limit = "4h"
 
 # ------------------------------------------------------------------
 # B8  INDEXINPUTBAM — BAM pass-through (upstream indexinputbam,
-#     `bam != 'NA' && !run_convertinputbam`): index the user-supplied
-#     BAM as the canonical mapped BAM so the whole downstream BAM chain
-#     (flagstat, dedup, preseq, ...) consumes it unchanged. Mutually
-#     exclusive with convert_bam (run_convertinputbam switches to the
-#     bam2fq route above).
+#     `bam != 'NA' && !run_convertinputbam`): copy + index the
+#     user-supplied BAM as the canonical mapped BAM so the whole
+#     downstream BAM chain (flagstat, dedup, preseq, ...) consumes it
+#     unchanged. Mutually exclusive with convert_bam and all FASTQ
+#     mappers via when-gates.
 # ------------------------------------------------------------------
 [[rules]]
 name = "indexinputbam"
@@ -279,10 +444,12 @@ output = [
 ]
 shell = '''
 set -euo pipefail
+ROOT=$PWD
 mkdir -p results/mapping/bwa
-cp "{input[0]}" "results/mapping/bwa/{sample}_PE.mapped.bam"
+rm -f results/mapping/bwa/{sample}_PE.mapped.bam results/mapping/bwa/{sample}_PE.mapped.bam.bai
+cp "$ROOT/{input[0]}" results/mapping/bwa/{sample}_PE.mapped.bam
 if [ "{config.large_ref}" = "true" ]; then SIZE="-c"; else SIZE=""; fi
-samtools index $SIZE "results/mapping/bwa/{sample}_PE.mapped.bam" "results/mapping/bwa/{sample}_PE.mapped.bam.bai"
+samtools index $SIZE results/mapping/bwa/{sample}_PE.mapped.bam results/mapping/bwa/{sample}_PE.mapped.bam.bai
 '''
 tags = ["bam", "alignment"]
 
@@ -293,36 +460,27 @@ time_limit = "4h"
 
 # ------------------------------------------------------------------
 # B9  HOSTREMOVAL_INPUT_FASTQ — extract host-mapped reads back to FASTQ.
-#     One variant per bwa mapper: the mapper's BAM naming differs (bwaaln
-#     writes {sample}_PE.mapped.bam, bwamem {sample}.mapped.bam — the
-#     same constraint as samtools_filter below), so exclusive mapper
-#     when-gates give each mode a real producer edge. bowtie2 /
-#     circularmapper BAMs (results/mapping/{bt2,circularmapper}/) remain
-#     unwired here (pre-existing gap, same naming constraint).
+#     All mappers share the canonical mapped-BAM contract, so one rule
+#     covers every mapper. The read pair comes from the canonical
+#     read-input staging (raw, lanemerged, or BAM-converted) — no
+#     existence-check fallback.
 # ------------------------------------------------------------------
 [[rules]]
 name = "hostremoval_input_fastq"
 description = "Extract host-mapped reads to FASTQ via extract_map_reads.py (upstream hostremoval_input_fastq)"
-when = "config.hostremoval_input_fastq && config.mapper == 'bwaaln'"
-depends_on = ["lanemerge", "lanemerge_r2"]
-input = ["results/mapping/bwa/{sample}_PE.mapped.bam"]
+when = "config.hostremoval_input_fastq && (!config.bam_input || config.run_convertinputbam)"
+input = [
+    "results/mapping/bwa/{sample}_PE.mapped.bam",
+    "results/read_input/{sample}_R1.fastq.gz",
+    "results/read_input/{sample}_R2.fastq.gz",
+]
 output = ["results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz", "results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
 mkdir -p results/hostremoved_fastq
-# Upstream feeds the LANEMERGED raw reads into extract_map_reads.py
-# (ch_fastqlanemerge_for_hostremovalfastq, main.nf 1197-1225 + 1489);
-# with run_lanemerge on, prefer the merged pair, else the default-path
-# pair (existence check — the default path is unchanged).
-if [ -s "$ROOT/results/lanemerging/{sample}_R1_lanemerged.fq.gz" ]; then
-  FQ1="$ROOT/results/lanemerging/{sample}_R1_lanemerged.fq.gz"
-  FQ2="$ROOT/results/lanemerging/{sample}_R2_lanemerged.fq.gz"
-else
-  FQ1="$ROOT/test/fixtures/raw/{sample}_R1.fastq.gz"
-  FQ2="$ROOT/test/fixtures/raw/{sample}_R2.fastq.gz"
-fi
-extract_map_reads.py "{input[0]}" "$FQ1" -rev "$FQ2" -m {config.hostremoval_mode} -of "results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz" -or "results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz" -t {threads}
+rm -f results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz
+extract_map_reads.py "$ROOT/{input[0]}" "$ROOT/{input[1]}" -rev "$ROOT/{input[2]}" -m {config.hostremoval_mode} -of "results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz" -or "results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz" -t {threads}
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -330,58 +488,21 @@ tags = ["fastq", "preprocessing"]
 threads = 4
 memory = "4G"
 time_limit = "24h"
-
-[[rules]]
-name = "hostremoval_input_fastq_bwamem"
-description = "Extract host-mapped reads to FASTQ via extract_map_reads.py, bwamem BAM (upstream hostremoval_input_fastq)"
-when = "config.hostremoval_input_fastq && config.mapper == 'bwamem'"
-depends_on = ["lanemerge", "lanemerge_r2"]
-input = ["results/mapping/bwa/{sample}.mapped.bam"]
-output = ["results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz", "results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz"]
-shell = '''
-set -euo pipefail
-ROOT=$PWD
-mkdir -p results/hostremoved_fastq
-# Upstream feeds the LANEMERGED raw reads into extract_map_reads.py
-# (ch_fastqlanemerge_for_hostremovalfastq, main.nf 1197-1225 + 1489);
-# with run_lanemerge on, prefer the merged pair, else the default-path
-# pair (existence check — the default path is unchanged).
-if [ -s "$ROOT/results/lanemerging/{sample}_R1_lanemerged.fq.gz" ]; then
-  FQ1="$ROOT/results/lanemerging/{sample}_R1_lanemerged.fq.gz"
-  FQ2="$ROOT/results/lanemerging/{sample}_R2_lanemerged.fq.gz"
-else
-  FQ1="$ROOT/test/fixtures/raw/{sample}_R1.fastq.gz"
-  FQ2="$ROOT/test/fixtures/raw/{sample}_R2.fastq.gz"
-fi
-extract_map_reads.py "{input[0]}" "$FQ1" -rev "$FQ2" -m {config.hostremoval_mode} -of "results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz" -or "results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz" -t {threads}
-'''
-tags = ["fastq", "preprocessing"]
 
 # ------------------------------------------------------------------
 # B10  SAMTOOLS_FILTER — BAM filtering branch (params.run_bam_filtering).
-#      The port pins the minreadlength-0 branches; the two wired branches
-#      (default 'discard' and 'fastq' — the metagenomic-chain producer)
-#      are selected by bam_unmapped_type, exactly like upstream's
-#      if/else script matrix (main.nf lines 1676-1700). The upstream
-#      'bam'/'both' branches fail fast here (not ported). The 'discard'
-#      branch writes an EMPTY unmapped.fastq.gz placeholder because the
-#      engine requires every declared output to exist; it is never
-#      consumed — the metagenomic rules are gated on
-#      bam_unmapped_type == 'fastq' like upstream.
-# ------------------------------------------------------------------
-# ------------------------------------------------------------------
-# B10  SAMTOOLS_FILTER — one variant per mapper (upstream's if/else
-#      matrix). The mapper's BAM naming differs (bwaaln writes
-#      {sample}_PE.mapped.bam, the others {sample}.mapped.bam), and a
-#      single rule with four optional inputs cannot express "run on the
-#      ONE that exists" on the released engine (optional="any" needs
-#      Traitome/oxo-flow#200). Exclusive mapper when-gates make exactly
-#      one variant fire, so the shared outputs have a single producer.
+#      One rule consumes the canonical mapped BAM for every mapper. The
+#      minreadlength-0 branches 'discard' (default) and 'fastq' (the
+#      metagenomic-chain producer) are selected by bam_unmapped_type,
+#      exactly like upstream's if/else matrix; 'bam'/'both' fail fast.
+#      The 'discard' branch writes an EMPTY unmapped.fastq.gz placeholder
+#      (engine output-existence contract; never consumed). Stale rule-
+#      scoped outputs are cleared before filtering.
 # ------------------------------------------------------------------
 [[rules]]
-name = "samtools_filter_bwaaln"
-description = "samtools view MAPQ filter, bwaaln BAM (upstream samtools_filter; discard + fastq bam_unmapped_type branches, minreadlength-0)"
-when = "config.run_bam_filtering && config.mapper == 'bwaaln'"
+name = "samtools_filter"
+description = "samtools view MAPQ filter (upstream samtools_filter; discard + fastq bam_unmapped_type branches, minreadlength-0)"
+when = "config.run_bam_filtering"
 input = ["results/mapping/bwa/{sample}_PE.mapped.bam"]
 output = [
     "results/samtools/filter/{sample}.filtered.bam",
@@ -390,8 +511,13 @@ output = [
 ]
 shell = '''
 set -euo pipefail
+ROOT=$PWD
 mkdir -p results/samtools/filter
-BAM="{input[0]}"
+rm -f results/samtools/filter/{sample}.filtered.bam results/samtools/filter/{sample}.filtered.bam.bai \
+      results/samtools/filter/{sample}.unmapped.fastq.gz results/samtools/filter/{sample}.unmapped.bam
+BAM="$ROOT/{input[0]}"
+PIGZ_THREADS=$(( {threads} - 1 ))
+if [ "$PIGZ_THREADS" -lt 1 ]; then PIGZ_THREADS=1; fi
 case "{config.bam_unmapped_type}" in
   discard)
     samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
@@ -402,127 +528,7 @@ case "{config.bam_unmapped_type}" in
     samtools view -h "$BAM" -@ {threads} -f4 -b > "results/samtools/filter/{sample}.unmapped.bam"
     samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
     samtools index "results/samtools/filter/{sample}.filtered.bam"
-    samtools fastq -tN "results/samtools/filter/{sample}.unmapped.bam" | pigz -p $(( {threads} - 1 )) > "results/samtools/filter/{sample}.unmapped.fastq.gz"
-    rm "results/samtools/filter/{sample}.unmapped.bam"
-    ;;
-  *)
-    echo "[oxo-flow-eager] error: unsupported bam_unmapped_type '{config.bam_unmapped_type}' (supported here: discard, fastq; upstream 'bam'/'both' branches are not ported)" >&2
-    exit 1
-    ;;
-esac
-'''
-tags = ["bam", "filtering"]
-
-[rules.resources]
-threads = 4
-memory = "4G"
-time_limit = "24h"
-
-[[rules]]
-name = "samtools_filter_bwamem"
-description = "samtools view MAPQ filter, bwamem BAM (upstream samtools_filter; discard + fastq bam_unmapped_type branches, minreadlength-0)"
-when = "config.run_bam_filtering && config.mapper == 'bwamem'"
-input = ["results/mapping/bwa/{sample}.mapped.bam"]
-output = [
-    "results/samtools/filter/{sample}.filtered.bam",
-    "results/samtools/filter/{sample}.filtered.bam.bai",
-    "results/samtools/filter/{sample}.unmapped.fastq.gz",
-]
-shell = '''
-set -euo pipefail
-mkdir -p results/samtools/filter
-BAM="{input[0]}"
-case "{config.bam_unmapped_type}" in
-  discard)
-    samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
-    samtools index "results/samtools/filter/{sample}.filtered.bam"
-    : > "results/samtools/filter/{sample}.unmapped.fastq.gz"
-    ;;
-  fastq)
-    samtools view -h "$BAM" -@ {threads} -f4 -b > "results/samtools/filter/{sample}.unmapped.bam"
-    samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
-    samtools index "results/samtools/filter/{sample}.filtered.bam"
-    samtools fastq -tN "results/samtools/filter/{sample}.unmapped.bam" | pigz -p $(( {threads} - 1 )) > "results/samtools/filter/{sample}.unmapped.fastq.gz"
-    rm "results/samtools/filter/{sample}.unmapped.bam"
-    ;;
-  *)
-    echo "[oxo-flow-eager] error: unsupported bam_unmapped_type '{config.bam_unmapped_type}' (supported here: discard, fastq; upstream 'bam'/'both' branches are not ported)" >&2
-    exit 1
-    ;;
-esac
-'''
-tags = ["bam", "filtering"]
-
-[rules.resources]
-threads = 4
-memory = "4G"
-time_limit = "24h"
-
-[[rules]]
-name = "samtools_filter_bowtie2"
-description = "samtools view MAPQ filter, bowtie2 BAM (upstream samtools_filter; discard + fastq bam_unmapped_type branches, minreadlength-0)"
-when = "config.run_bam_filtering && config.mapper == 'bowtie2'"
-input = ["results/mapping/bt2/{sample}.mapped.bam"]
-output = [
-    "results/samtools/filter/{sample}.filtered.bam",
-    "results/samtools/filter/{sample}.filtered.bam.bai",
-    "results/samtools/filter/{sample}.unmapped.fastq.gz",
-]
-shell = '''
-set -euo pipefail
-mkdir -p results/samtools/filter
-BAM="{input[0]}"
-case "{config.bam_unmapped_type}" in
-  discard)
-    samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
-    samtools index "results/samtools/filter/{sample}.filtered.bam"
-    : > "results/samtools/filter/{sample}.unmapped.fastq.gz"
-    ;;
-  fastq)
-    samtools view -h "$BAM" -@ {threads} -f4 -b > "results/samtools/filter/{sample}.unmapped.bam"
-    samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
-    samtools index "results/samtools/filter/{sample}.filtered.bam"
-    samtools fastq -tN "results/samtools/filter/{sample}.unmapped.bam" | pigz -p $(( {threads} - 1 )) > "results/samtools/filter/{sample}.unmapped.fastq.gz"
-    rm "results/samtools/filter/{sample}.unmapped.bam"
-    ;;
-  *)
-    echo "[oxo-flow-eager] error: unsupported bam_unmapped_type '{config.bam_unmapped_type}' (supported here: discard, fastq; upstream 'bam'/'both' branches are not ported)" >&2
-    exit 1
-    ;;
-esac
-'''
-tags = ["bam", "filtering"]
-
-[rules.resources]
-threads = 4
-memory = "4G"
-time_limit = "24h"
-
-[[rules]]
-name = "samtools_filter_circularmapper"
-description = "samtools view MAPQ filter, circularmapper BAM (upstream samtools_filter; discard + fastq bam_unmapped_type branches, minreadlength-0)"
-when = "config.run_bam_filtering && config.mapper == 'circularmapper'"
-input = ["results/mapping/circularmapper/{sample}.mapped.bam"]
-output = [
-    "results/samtools/filter/{sample}.filtered.bam",
-    "results/samtools/filter/{sample}.filtered.bam.bai",
-    "results/samtools/filter/{sample}.unmapped.fastq.gz",
-]
-shell = '''
-set -euo pipefail
-mkdir -p results/samtools/filter
-BAM="{input[0]}"
-case "{config.bam_unmapped_type}" in
-  discard)
-    samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
-    samtools index "results/samtools/filter/{sample}.filtered.bam"
-    : > "results/samtools/filter/{sample}.unmapped.fastq.gz"
-    ;;
-  fastq)
-    samtools view -h "$BAM" -@ {threads} -f4 -b > "results/samtools/filter/{sample}.unmapped.bam"
-    samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
-    samtools index "results/samtools/filter/{sample}.filtered.bam"
-    samtools fastq -tN "results/samtools/filter/{sample}.unmapped.bam" | pigz -p $(( {threads} - 1 )) > "results/samtools/filter/{sample}.unmapped.fastq.gz"
+    samtools fastq -tN "results/samtools/filter/{sample}.unmapped.bam" | pigz -p "$PIGZ_THREADS" > "results/samtools/filter/{sample}.unmapped.fastq.gz"
     rm "results/samtools/filter/{sample}.unmapped.bam"
     ;;
   *)
@@ -609,17 +615,47 @@ time_limit = "24h"
 
 # ------------------------------------------------------------------
 # B14  POST_AR_FASTQ_TRIMMING (params.run_post_ar_trimming)
+#      Default: collapsed combined read (single --in1) after
+#      AdapterRemoval. _noar: upstream's PE branch when
+#      skip_adapterremoval=true, trimming the canonical pre-AR pair with
+#      post_ar_trim_front2/tail2 and emitting both R1 and R2.
 # ------------------------------------------------------------------
 [[rules]]
 name = "post_ar_fastq_trimming"
 description = "fastp post-AdapterRemoval trimming (upstream post_ar_fastq_trimming, PE-collapse branch: single --in1 on the combined fastq)"
-when = "config.run_post_ar_trimming"
+when = "config.run_post_ar_trimming && !config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam)"
 input = ["results/adapterremoval/output/{sample}_R1_L{config.lane}.pe.combined.fq.gz"]
 output = ["results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz"]
 shell = '''
 set -euo pipefail
 mkdir -p results/post_ar_fastq_trimmed
+rm -f results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz
 fastp --in1 "{input[0]}" --trim_front1 {config.post_ar_trim_front} --trim_tail1 {config.post_ar_trim_tail} -A -G -Q -L -w {threads} --out1 "results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz"
+'''
+tags = ["fastq", "preprocessing"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "post_ar_fastq_trimming_noar"
+description = "fastp post-AdapterRemoval trimming, paired-end when skip_adapterremoval=true (upstream post_ar_fastq_trimming PE branch)"
+when = "config.run_post_ar_trimming && config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam)"
+input = [
+    "results/pre_ar_reads/{sample}_R1.fastq.gz",
+    "results/pre_ar_reads/{sample}_R2.fastq.gz",
+]
+output = [
+    "results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz",
+    "results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R2_postartrimmed.fq.gz",
+]
+shell = '''
+set -euo pipefail
+mkdir -p results/post_ar_fastq_trimmed
+rm -f results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R2_postartrimmed.fq.gz
+fastp --in1 "{input[0]}" --in2 "{input[1]}" --trim_front1 {config.post_ar_trim_front} --trim_tail1 {config.post_ar_trim_tail} --trim_front2 {config.post_ar_trim_front2} --trim_tail2 {config.post_ar_trim_tail2} -A -G -Q -L -w {threads} --out1 "results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz" --out2 "results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R2_postartrimmed.fq.gz"
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -662,6 +698,10 @@ input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
 output = ["results/genotyping/{sample}_rg.bam", "results/genotyping/{sample}_rg.bam.bai"]
 shell = '''
 set -euo pipefail
+if [ "{config.genotyping_source}" != "raw" ]; then
+  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
+  exit 1
+fi
 mkdir -p results/genotyping
 picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m AddOrReplaceReadGroups I="{input[0]}" O="results/genotyping/{sample}_rg.bam" RGID=1 RGLB="{sample}_rg" RGPL=illumina RGPU=4410 RGSM="{sample}_rg" VALIDATION_STRINGENCY=LENIENT
 samtools index "results/genotyping/{sample}_rg.bam"
@@ -687,6 +727,10 @@ input = [
 output = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
 shell = '''
 set -euo pipefail
+if [ "{config.genotyping_source}" != "raw" ]; then
+  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
+  exit 1
+fi
 mkdir -p results/genotyping
 cd results/genotyping
 samtools index "$OLDPWD/{input[0]}"
@@ -714,6 +758,10 @@ input = [
 output = ["results/genotyping/{sample}.haplotypecaller.vcf.gz"]
 shell = '''
 set -euo pipefail
+if [ "{config.genotyping_source}" != "raw" ]; then
+  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
+  exit 1
+fi
 mkdir -p results/genotyping
 cd results/genotyping
 gatk HaplotypeCaller --java-options "-Xmx$(( {effective_memory_mb} * 3 / 4 ))m" -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -O {sample}.haplotypecaller.vcf -stand-call-conf {config.gatk_call_conf} --sample-ploidy {config.gatk_ploidy} --output-mode {config.gatk_hc_out_mode} --emit-ref-confidence {config.gatk_hc_emitrefconf}
@@ -734,6 +782,10 @@ input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
 output = ["results/genotyping/{sample}.freebayes.vcf.gz"]
 shell = '''
 set -euo pipefail
+if [ "{config.genotyping_source}" != "raw" ]; then
+  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
+  exit 1
+fi
 mkdir -p results/genotyping
 cd results/genotyping
 freebayes -f "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -p {config.freebayes_p} -C {config.freebayes_C} {config.freebayes_g_arg} "$OLDPWD/{input[0]}" > {sample}.freebayes.vcf
@@ -757,6 +809,10 @@ input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
 output = ["results/genotyping/{sample}.angsd.arg"]
 shell = '''
 set -euo pipefail
+if [ "{config.genotyping_source}" != "raw" ]; then
+  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
+  exit 1
+fi
 mkdir -p results/genotyping/angsd
 cd results/genotyping/angsd
 echo "$OLDPWD/{input[0]}" > bam.filelist
@@ -1097,7 +1153,7 @@ time_limit = "4h"
 name = "kraken"
 description = "kraken2 classification (upstream kraken, mc_huge)"
 when = "config.run_metagenomic_screening && config.run_bam_filtering && config.bam_unmapped_type == 'fastq' && config.metagenomic_tool == 'kraken'"
-depends_on = ["samtools_filter_bwaaln", "samtools_filter_bwamem", "samtools_filter_bowtie2", "samtools_filter_circularmapper", "metagenomic_complexity_filter"]
+depends_on = ["samtools_filter", "metagenomic_complexity_filter"]
 input = ["results/samtools/filter/{sample}.unmapped.fastq.gz"]
 output = [
     "results/metagenomic_classification/kraken/{sample}.unmapped.fastq.kraken.out",
@@ -1197,7 +1253,7 @@ time_limit = "4h"
 name = "malt"
 description = "MALT alignment of all unmapped reads against a MALT database (upstream malt, mc_small)"
 when = "config.run_metagenomic_screening && config.run_bam_filtering && config.bam_unmapped_type == 'fastq' && config.metagenomic_tool == 'malt'"
-depends_on = ["samtools_filter_bwaaln", "samtools_filter_bwamem", "samtools_filter_bowtie2", "samtools_filter_circularmapper", "metagenomic_complexity_filter"]
+depends_on = ["samtools_filter", "metagenomic_complexity_filter"]
 input = []
 expand_inputs = [
     { pattern = "results/samtools/filter/{sample}.unmapped.fastq.gz", variables = { sample = "config.samples_list" } }
