@@ -214,10 +214,14 @@ time_limit = "24h"
 # B5/B6  CIRCULARGENERATOR / CIRCULARMAPPER — circular reference branch
 #        (params.mapper = 'circularmapper'). The real circulargenerator
 #        writes the elongated FASTA <basename>_<ext>.<extension>
-#        (reference.fa -> reference_100.fa) plus a small changed-name
-#        marker (<input>_<ext>_elongated); only the FASTA is indexed and
-#        aligned. The tool exits 0 without output when the target contig
-#        is missing, so the rule fails fast on the FASTA.
+#        (reference.fa -> reference_100.fa) plus the changed-sequence
+#        marker <input>_<ext>_elongated; only the FASTA is indexed and
+#        aligned, but both reference.fa and the marker are kept beside
+#        each other because RealignSAMFile derives its changed-sequence
+#        list from <reference passed to -r>_<ext>_elongated. On a missing
+#        target the real tool exits 0 with an unmodified FASTA copy and an
+#        empty marker, so the rule fails fast unless the marker is
+#        non-empty and the FASTA actually changed.
 # ------------------------------------------------------------------
 [[rules]]
 name = "circulargenerator"
@@ -225,6 +229,8 @@ description = "Elongate the circular reference + bwa index (upstream circulargen
 when = "config.mapper == 'circularmapper'"
 input = ["results/reference_genome/fasta_index/reference.fa"]
 output = [
+    "results/reference_genome/circularmapper_index/reference.fa",
+    "results/reference_genome/circularmapper_index/reference.fa_{config.circularextension}_elongated",
     "results/reference_genome/circularmapper_index/reference_{config.circularextension}.fa",
     "results/reference_genome/circularmapper_index/reference_{config.circularextension}.fa.amb",
     "results/reference_genome/circularmapper_index/reference_{config.circularextension}.fa.ann",
@@ -242,12 +248,20 @@ cd results/reference_genome/circularmapper_index
 rm -f "reference_${EXT}.fa"* "$MARKER" reference.fa
 cp "$OLDPWD/{input[0]}" reference.fa
 circulargenerator -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e "$EXT" -i reference.fa -s {config.circulartarget}
-if [ ! -s "$ELONG" ]; then
-  echo "[oxo-flow-eager] error: circulargenerator wrote no elongated FASTA '$ELONG' for target '{config.circulartarget}' (target contig missing from the reference?)" >&2
+# Real circularmapper 1.93.5 exits 0 and writes an UNMODIFIED elongated FASTA
+# copy plus a 0-byte changed-sequence marker when the target contig is
+# absent. The marker is written iff the target was actually elongated; keep
+# both reference.fa and MARKER beside each other because RealignSAMFile
+# derives its changed-sequence list from <reference passed to -r>_<ext>_elongated.
+TARGET_OK=1
+if [ ! -s "$ELONG" ] || [ ! -s "$MARKER" ] || cmp -s reference.fa "$ELONG"; then
+  TARGET_OK=0
+fi
+if [ "$TARGET_OK" -ne 1 ]; then
+  echo "[oxo-flow-eager] error: circulargenerator did not elongate target '{config.circulartarget}' (empty/missing changed-sequence marker '$MARKER' or reference/elongated FASTA identical; the target contig is absent or not matched)." >&2
   exit 1
 fi
 bwa index "$ELONG"
-rm -f reference.fa "$MARKER"
 '''
 tags = ["reference"]
 
@@ -264,7 +278,8 @@ input = [
     "results/mapping_reads/{sample}_R1.fastq.gz",
     "results/mapping_reads/{sample}_R2.fastq.gz",
     "results/reference_genome/circularmapper_index/reference_{config.circularextension}.fa",
-    "results/reference_genome/fasta_index/reference.fa",
+    "results/reference_genome/circularmapper_index/reference.fa",
+    "results/reference_genome/circularmapper_index/reference.fa_{config.circularextension}_elongated",
 ]
 output = [
     "results/mapping/bwa/{sample}_PE.mapped.bam",
@@ -281,21 +296,35 @@ SORT_THREADS=$(( {threads} - 1 ))
 if [ "$SORT_THREADS" -lt 1 ]; then SORT_THREADS=1; fi
 mkdir -p results/mapping/bwa
 cd results/mapping/bwa
-rm -f {sample}_PE.mapped.bam {sample}_PE.mapped.bam.bai {sample}.sai {sample}.r1.sai {sample}.r2.sai tmp.out tmp_realigned.bam
+rm -f {sample}_PE.mapped.bam {sample}_PE.mapped.bam.bai {sample}.sai {sample}.r1.sai {sample}.r2.sai
 ELONG="$ROOT/{input[2]}"
 REF="$ROOT/{input[3]}"
+MARKER="$ROOT/{input[4]}"
+if [ ! -s "$MARKER" ]; then
+  echo "[oxo-flow-eager] error: changed-sequence marker '$MARKER' is missing/empty for realignsamfile." >&2
+  exit 1
+fi
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/eager-circularmapper-{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
 FILTER="{config.circularfilter_arg}"
 if [ "{config.skip_adapterremoval}" = "true" ]; then
-  bwa aln -t {threads} "$ELONG" "$ROOT/{input[0]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f {sample}.r1.sai
-  bwa aln -t {threads} "$ELONG" "$ROOT/{input[1]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f {sample}.r2.sai
-  bwa sampe -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$ELONG" {sample}.r1.sai {sample}.r2.sai "$ROOT/{input[0]}" "$ROOT/{input[1]}" > tmp.out
+  bwa aln -t {threads} "$ELONG" "$ROOT/{input[0]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f "$SCRATCH/{sample}.r1.sai"
+  bwa aln -t {threads} "$ELONG" "$ROOT/{input[1]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f "$SCRATCH/{sample}.r2.sai"
+  bwa sampe -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$ELONG" "$SCRATCH/{sample}.r1.sai" "$SCRATCH/{sample}.r2.sai" "$ROOT/{input[0]}" "$ROOT/{input[1]}" > "$SCRATCH/tmp.out"
 else
-  bwa aln -t {threads} "$ELONG" "$ROOT/{input[0]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f {sample}.sai
-  bwa samse -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$ELONG" {sample}.sai "$ROOT/{input[0]}" > tmp.out
+  bwa aln -t {threads} "$ELONG" "$ROOT/{input[0]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -f "$SCRATCH/{sample}.sai"
+  bwa samse -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$ELONG" "$SCRATCH/{sample}.sai" "$ROOT/{input[0]}" > "$SCRATCH/tmp.out"
 fi
-# shellcheck disable=SC2086
-realignsamfile -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e {config.circularextension} -i tmp.out -r "$REF" $FILTER
-samtools sort -@ "$SORT_THREADS" -O bam tmp_realigned.bam > {sample}_PE.mapped.bam
+# RealignSAMFile derives its changed-sequence list from
+# <reference passed to -r>_<elongation>_elongated; REF and MARKER are placed
+# together in circularmapper_index by circulargenerator. Run in the per-sample
+# scratch directory so tmp.out/tmp_realigned.bam never race across samples.
+(
+  cd "$SCRATCH"
+  # shellcheck disable=SC2086
+  realignsamfile -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e {config.circularextension} -i tmp.out -r "$REF" $FILTER
+)
+samtools sort -@ "$SORT_THREADS" -O bam "$SCRATCH/tmp_realigned.bam" > {sample}_PE.mapped.bam
 if [ "{config.large_ref}" = "true" ]; then
   samtools index -c {sample}_PE.mapped.bam {sample}_PE.mapped.bam.bai
 else
@@ -669,9 +698,41 @@ time_limit = "8h"
 [[rules]]
 name = "genotyping_ug"
 description = "GATK3 UnifiedGenotyper via gatk3 wrapper (upstream genotyping_ug)"
-when = "config.run_genotyping && config.genotyping_tool == 'ug'"
+when = "config.run_genotyping && config.genotyping_tool == 'ug' && !config.run_multivcfanalyzer"
 input = [
     "results/deduplication/{sample}/{sample}_rmdup.bam",
+    "results/reference_genome/fasta_index/reference.dict",
+]
+output = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
+shell = '''
+set -euo pipefail
+if [ "{config.genotyping_source}" != "raw" ]; then
+  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
+  exit 1
+fi
+mkdir -p results/genotyping
+cd results/genotyping
+rm -f {sample}.intervals {sample}.realign.bam {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
+samtools index "$OLDPWD/{input[0]}"
+gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals {config.gatk_ug_defaultbasequalities_arg}
+gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T IndelRealigner -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -targetIntervals {sample}.intervals -o {sample}.realign.bam {config.gatk_ug_defaultbasequalities_arg}
+gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} {config.gatk_ug_defaultbasequalities_arg}
+rm -f {sample}.realign.bam
+bgzip -@ {threads} {sample}.unifiedgenotyper.vcf
+'''
+tags = ["genotyping"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "24h"
+
+[[rules]]
+name = "genotyping_ug_rg"
+description = "GATK3 UnifiedGenotyper via gatk3 wrapper on the RG-replaced BAM (upstream genotyping_ug + picard_addorreplacereadgroups)"
+when = "config.run_genotyping && config.genotyping_tool == 'ug' && config.run_multivcfanalyzer"
+input = [
+    "results/genotyping/{sample}_rg.bam",
     "results/reference_genome/fasta_index/reference.dict",
 ]
 output = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
@@ -730,7 +791,11 @@ time_limit = "24h"
 name = "genotyping_freebayes"
 description = "freebayes genotyping (upstream genotyping_freebayes)"
 when = "config.run_genotyping && config.genotyping_tool == 'freebayes'"
-input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
+input = [
+    "results/deduplication/{sample}/{sample}_rmdup.bam",
+    "results/reference_genome/fasta_index/reference.fa",
+    "results/reference_genome/fasta_index/reference.fa.fai",
+]
 output = ["results/genotyping/{sample}.freebayes.vcf.gz"]
 shell = '''
 set -euo pipefail
@@ -769,9 +834,9 @@ fi
 ROOT=$PWD
 mkdir -p results/genotyping
 cd results/genotyping
-rm -f bam.filelist {sample}.angsd.arg {sample}.angsd.glf.gz
-echo "$ROOT/{input[0]}" > bam.filelist
-angsd -bam bam.filelist -nThreads {threads} -GL {config.angsd_glmodel} -doGlF {config.angsd_glformat} {config.angsd_majorminor_arg} {config.angsd_fasta_arg} -out {sample}.angsd
+rm -f {sample}.bam.filelist {sample}.angsd.arg {sample}.angsd.glf.gz
+echo "$ROOT/{input[0]}" > "{sample}.bam.filelist"
+angsd -bam "{sample}.bam.filelist" -nThreads {threads} -GL {config.angsd_glmodel} -doGlF {config.angsd_glformat} {config.angsd_majorminor_arg} {config.angsd_fasta_arg} -out {sample}.angsd
 if [ ! -s "{sample}.angsd.arg" ]; then
   echo "[oxo-flow-eager] error: angsd produced no {sample}.angsd.arg (expected at results/genotyping/{sample}.angsd.arg)." >&2
   exit 1
@@ -856,7 +921,7 @@ time_limit = "24h"
 [[rules]]
 name = "multivcfanalyzer"
 description = "MultiVCFAnalyzer over all samples (upstream multivcfanalyzer)"
-when = "config.run_genotyping && config.genotyping_tool == 'ug' && config.run_multivcfanalyzer"
+when = "config.run_genotyping && config.genotyping_tool == 'ug' && config.run_multivcfanalyzer && config.gatk_ploidy == 2"
 expand_inputs = [
     { pattern = "results/genotyping/{sample}.unifiedgenotyper.vcf.gz", variables = { sample = "config.multivcf_samples" } }
 ]

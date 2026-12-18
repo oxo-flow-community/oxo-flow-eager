@@ -124,14 +124,17 @@ class Sandbox:
         return res.returncode, res.stdout
 
     def run(self, *overrides, expect=0, samples="first:1", rerun=False, target=None,
-            env_extra=None, extra_args=(), label=""):
+            env_extra=None, extra_args=(), label="", jobs=1):
         log = self.wd.parent / f"stublog-{self.wd.name}-{int(time.time()*1e9)}.jsonl"
         (self.wd / ".eager_stub_log").write_text(str(log), encoding="utf-8")
+        (self.stubbin / ".eager_stub_log").write_text(str(log), encoding="utf-8")
         stub_env = {"STUB_LOG": str(log)}
         if env_extra:
             stub_env.update({k: str(v) for k, v in env_extra.items()})
-        (self.wd / ".eager_stub_env.json").write_text(json.dumps(stub_env), encoding="utf-8")
-        flags = ["--samples", samples, "-j", "1"]
+        payload = json.dumps(stub_env)
+        (self.wd / ".eager_stub_env.json").write_text(payload, encoding="utf-8")
+        (self.stubbin / ".eager_stub_env.json").write_text(payload, encoding="utf-8")
+        flags = ["--samples", samples, "-j", str(jobs)]
         if rerun:
             flags.append("--rerun")
         if target:
@@ -321,7 +324,13 @@ def plan_matrix(sb):
          ["genotyping_pileupcaller", "dedup_passthrough", "eigenstrat_snp_coverage"], []),
         ("ug+multivcfanalyzer",
          ["run_genotyping=true", "genotyping_tool=ug", "run_multivcfanalyzer=true"],
-         ["genotyping_ug", "picard_addorreplacereadgroups", "multivcfanalyzer"], []),
+         ["genotyping_ug_rg", "picard_addorreplacereadgroups", "multivcfanalyzer"],
+         ["genotyping_ug"]),
+        ("ug+multivcf_ploidy1",
+         ["run_genotyping=true", "genotyping_tool=ug", "run_multivcfanalyzer=true",
+          "gatk_ploidy=1"],
+         ["genotyping_ug_rg", "picard_addorreplacereadgroups"],
+         ["multivcfanalyzer"]),
         ("freebayes", ["run_genotyping=true", "genotyping_tool=freebayes"],
          ["genotyping_freebayes"], []),
         ("hc", ["run_genotyping=true", "genotyping_tool=hc"],
@@ -503,24 +512,46 @@ def mapper_matrix(sb):
         elif mapper == "circularmapper":
             cg = calls_of(calls, "circulargenerator")
             ok(len(cg) == 1, "circulargenerator not called")
-            elong_fa = sb.path("results/reference_genome/circularmapper_index/reference_100.fa")
+            cdir = sb.path("results/reference_genome/circularmapper_index")
+            elong_fa = cdir / "reference_100.fa"
+            marker = cdir / "reference.fa_100_elongated"
+            ref_copy = cdir / "reference.fa"
             ok(elong_fa.exists() and elong_fa.read_text().startswith(">"),
                "circulargenerator must produce the elongated FASTA reference_100.fa")
+            ok(marker.exists() and marker.stat().st_size > 0
+               and "chr1" in marker.read_text(),
+               "circulargenerator must keep the changed-sequence marker for realignsamfile")
+            ok(ref_copy.exists() and ref_copy.read_bytes()
+               == sb.path("test/fixtures/reference/genome.fa").read_bytes(),
+               "circulargenerator must keep the unmodified reference.fa beside the marker for -r")
             ok(any(c["args"][0] == "index" and "reference_100.fa" in " ".join(c["args"])
                    for c in calls_of(calls, "bwa")), "bwa index on elongated FASTA missing")
-            ok(has_call(calls, "realignsamfile", "tmp.out"), "realignsamfile not called")
+            rg = calls_of(calls, "realignsamfile")
+            ok(len(rg) == 1 and "tmp.out" in rg[0]["args"], "realignsamfile not called")
+            if rg:
+                rargs = rg[0]["args"]
+                ref_arg = rargs[rargs.index("-r") + 1] if "-r" in rargs else ""
+                ok(ref_arg.endswith("circularmapper_index/reference.fa"),
+                   f"realignsamfile -r must point at reference.fa beside the marker: {ref_arg}")
+                ok("eager-circularmapper-" in rg[0]["cwd"],
+                   f"realignsamfile must run in per-sample scratch: {rg[0]['cwd']}")
             mems = [c for c in calls_of(calls, "bwa") if c["args"][0] == "mem"]
             ok(not mems, "circularmapper must not call bwa mem")
-            ok(content.startswith("REALIGNED|"), f"circularmapper collapsed mapped content {content}")
+            ok(content.startswith("REALIGNED|") and "changed=chr1" in content,
+               f"circularmapper mapped content must reflect realign through marker: {content}")
             flat = " ".join(flattened(calls))
             ok("_elongated" not in flat,
-               "circularmapper must never index/align the _elongated marker list")
+               "circularmapper must never pass the marker list to bwa/realign")
             ok("reference_100.fa" in flat
                and any(c["args"][0] == "aln"
                        and "results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"])
                        and "reference_100.fa" in " ".join(c["args"])
                        for c in calls_of(calls, "bwa")),
                "circularmapper must map mapping_reads against the elongated FASTA")
+            scratch_left = [p.name for p in sb.path("results/mapping/bwa").iterdir()
+                            if p.name.startswith("tmp") or p.name.endswith(".sai")]
+            ok(not scratch_left,
+               f"circularmapper must not leave shared scratch in mapping/bwa: {scratch_left}")
         # Downstream contract for every mapper.
         ok(has_call(calls, "samtools", "flagstat", "results/mapping/bwa/S1_PE.mapped.bam"),
            f"{mapper}: flagstat must consume canonical mapped BAM")
@@ -540,11 +571,50 @@ def mapper_matrix(sb):
            f"{mapper}: engine reported unreachable rules")
 
 
+    # Verify the stub itself mirrors the real 1.93.5 missing-target behavior:
+    # exit 0 + unmodified reference_100.fa + 0-byte marker.
+    sb.clean()
+    cg_dir = sb.path("stub-cg-missing")
+    cg_dir.mkdir(parents=True, exist_ok=True)
+    (cg_dir / "reference.fa").write_bytes(
+        sb.path("test/fixtures/reference/genome.fa").read_bytes())
+    stub_run = subprocess.run(
+        [str(sb.stubbin / "circulargenerator"), "-e", "100", "-i", "reference.fa", "-s", "chrMT"],
+        cwd=cg_dir, env=sb.env(None), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True)
+    ok(stub_run.returncode == 0, "stub circulargenerator missing target must exit 0 like real tool")
+    ok((cg_dir / "reference_100.fa").read_bytes() == (cg_dir / "reference.fa").read_bytes(),
+       "stub circulargenerator missing target must write unmodified elongated FASTA copy")
+    ok((cg_dir / "reference.fa_100_elongated").exists()
+       and (cg_dir / "reference.fa_100_elongated").stat().st_size == 0,
+       "stub circulargenerator missing target must write empty changed-sequence marker")
+
     sb.clean()
     res, _ = sb.run("mapper=circularmapper", target="circulargenerator",
                     expect=1, label="circulargenerator missing target fail-fast")
-    ok("circulargenerator wrote no elongated FASTA" in res.stdout,
-       "circulargenerator must fail fast on a missing target contig")
+    ok("did not elongate target" in res.stdout and "changed-sequence marker" in res.stdout,
+       "circulargenerator must fail fast when marker is empty/FASTA unchanged")
+
+    # Multi-sample concurrency: per-sample scratch and marker contract.
+    sb.clean()
+    res, calls = sb.run("mapper=circularmapper", "circulartarget=chr1",
+                        samples="first:2", jobs=2, label="circularmapper multisample")
+    if res.returncode == 0:
+        for s in ("S1", "S2"):
+            mb = sb.path(f"results/mapping/bwa/{s}_PE.mapped.bam")
+            ok(mb.exists() and sb.path(f"results/mapping/bwa/{s}_PE.mapped.bam.bai").exists(),
+               f"circularmapper multisample {s}: mapped BAM/.bai missing")
+            if mb.exists():
+                txt = read_text_any(mb)
+                ok(txt.startswith("REALIGNED|") and "changed=chr1" in txt,
+                   f"circularmapper multisample {s}: not realigned via marker: {txt[:120]}")
+        rg = calls_of(calls, "realignsamfile")
+        ok(len(rg) == 2 and len({c["cwd"] for c in rg}) == 2
+           and all("eager-circularmapper-" in c["cwd"] for c in rg),
+           f"circularmapper multisample must use distinct scratch dirs: {[c['cwd'] for c in rg]}")
+        left = [p.name for p in sb.path("results/mapping/bwa").iterdir()
+                if p.name.startswith("tmp") or p.name.endswith(".sai")]
+        ok(not left, f"circularmapper multisample left shared scratch: {left}")
 
 
 def mapper_skipar_matrix(sb):
@@ -1196,6 +1266,15 @@ def genotyping_branches_executed(sb):
         pf = [c for c in calls_of(calls, "picard")
               if "AddOrReplaceReadGroups" in c["args"]]
         ok(len(pf) == 2, f"picard AddOrReplaceReadGroups call count {len(pf)}")
+        g3 = calls_of(calls, "gatk3")
+        for s in ("S1", "S2"):
+            ok(any(f"{s}_rg.bam" in " ".join(c["args"]) for c in g3),
+               f"genotyping_ug_rg must feed {s}_rg.bam into gatk3")
+            ok(not any(f"{s}_rmdup.bam" in " ".join(c["args"])
+                       and "UnifiedGenotyper" not in " ".join(c["args"])
+                       and "RealignerTargetCreator" in " ".join(c["args"])
+                       for c in g3),
+               f"genotyping_ug_rg must not feed {s}_rmdup.bam into RealignerTargetCreator")
 
     # genotyping_angsd output path (declared parent vs workdir)
     sb.clean()
@@ -1203,13 +1282,40 @@ def genotyping_branches_executed(sb):
                         target="genotyping_angsd_cohort_S1", label="angsd branch")
     if res.returncode == 0:
         arg = sb.path("results/genotyping/S1.angsd.arg")
-        ok(arg.exists() and "ANGSD_ARG" in arg.read_text(),
-           "angsd declared output results/genotyping/S1.angsd.arg missing")
+        ok(arg.exists() and "ANGSD_ARG" in arg.read_text()
+           and "filelist=S1.bam.filelist" in arg.read_text(),
+           "angsd declared output results/genotyping/S1.angsd.arg missing/wrong")
         ok(not sb.path("results/genotyping/angsd/S1.angsd.arg").exists(),
            "angsd output must not land in results/genotyping/angsd/")
+        ok(sb.path("results/genotyping/S1.bam.filelist").exists()
+           and "S1_rmdup.bam" in sb.path("results/genotyping/S1.bam.filelist").read_text(),
+           "angsd per-sample filelist missing/wrong")
+        ok(not sb.path("results/genotyping/bam.filelist").exists(),
+           "angsd must not create shared results/genotyping/bam.filelist")
         ak = calls_of(calls, "angsd")
-        ok(len(ak) == 1 and ak[0]["cwd"].endswith("results/genotyping"),
-           f"angsd must run in results/genotyping: {ak}")
+        ok(len(ak) == 1 and ak[0]["cwd"].endswith("results/genotyping")
+           and "S1.bam.filelist" in " ".join(ak[0]["args"]),
+           f"angsd must run in results/genotyping with S1.bam.filelist: {ak}")
+
+    # multi-sample ANGSD: per-sample filelists isolated under parallel execution
+    sb.clean()
+    res, calls = sb.run("run_genotyping=true", "genotyping_tool=angsd",
+                        samples="first:2", jobs=2, label="angsd multisample")
+    if res.returncode == 0:
+        for s in ("S1", "S2"):
+            arg = sb.path(f"results/genotyping/{s}.angsd.arg")
+            fl = sb.path(f"results/genotyping/{s}.bam.filelist")
+            ok(arg.exists() and f"filelist={s}.bam.filelist" in arg.read_text(),
+               f"angsd multisample {s}: arg missing/wrong")
+            ok(fl.exists() and f"{s}_rmdup.bam" in fl.read_text(),
+               f"angsd multisample {s}: filelist missing/wrong")
+        ok(not sb.path("results/genotyping/bam.filelist").exists(),
+           "angsd multisample must not create shared bam.filelist")
+        ak = calls_of(calls, "angsd")
+        ok(len(ak) == 2
+           and {a["args"][a["args"].index("-bam") + 1] for a in ak}
+               == {"S1.bam.filelist", "S2.bam.filelist"},
+           f"angsd multisample must pass per-sample -bam filelists: {flattened(ak)}")
 
     # genotyping_hc output path/content
     sb.clean()
@@ -1363,6 +1469,44 @@ def post_ar_and_filter_executed(sb):
            "unzip_reference downstream damageprofiler missing")
 
     # samtools_filter + flagstat_after_filter executed
+    # BAM pass-through + targeted genotyping must schedule the reference
+    sb.clean()
+    res, calls = sb.run("bam_input=true", "input_bam=test/fixtures/bam/S1.bam",
+                        "run_genotyping=true", "genotyping_tool=freebayes",
+                        target="genotyping_freebayes_cohort_S1",
+                        label="freebayes reference dependency in bam mode")
+    if res.returncode == 0:
+        ok(has_call(calls, "samtools", "faidx", "reference.fa"),
+           "freebayes in BAM pass-through mode must schedule make_fasta_index")
+        fb = calls_of(calls, "freebayes")
+        ok(len(fb) == 1 and "-f" in fb[0]["args"]
+           and "reference.fa" in " ".join(fb[0]["args"]),
+           f"freebayes must pass/reference the FASTA: {flattened(fb)}")
+        ok(sb.path("results/genotyping/S1.freebayes.vcf.gz").exists(),
+           "freebayes VCF output missing in BAM mode")
+
+    sb.clean()
+    res, calls = sb.run("bam_input=true", "input_bam=test/fixtures/bam/S1.bam",
+                        "run_genotyping=true", "genotyping_tool=pileupcaller",
+                        "pileupcaller_bedfile=pileup.bed", "pileupcaller_snpfile=pileup.snp",
+                        target="genotyping_pileupcaller",
+                        label="pileupcaller reference dependency in bam mode")
+    if res.returncode == 0:
+        ok(has_call(calls, "samtools", "faidx", "reference.fa"),
+           "pileupcaller in BAM pass-through mode must schedule make_fasta_index")
+        mp = [c for c in calls_of(calls, "samtools")
+              if c["args"] and c["args"][0] == "mpileup"]
+        ok(mp and "reference.fa" in " ".join(mp[0]["args"]),
+           f"pileupcaller mpileup must use the reference: {flattened(mp)}")
+        ok(bool(calls_of(calls, "pileupCaller")), "pileupCaller not called in BAM mode")
+
+    # lanemerge route also fails fast on single_end=true
+    sb.clean()
+    res, _ = sb.run("run_lanemerge=true", "single_end=true", expect=1,
+                    label="lanemerge single_end guard")
+    ok("single_end=true is not supported" in res.stdout,
+       "single_end guard missing on lanemerge route")
+
     sb.clean()
     res, calls = sb.run("run_bam_filtering=true", "bam_unmapped_type=discard",
                         target="samtools_flagstat_after_filter_cohort_S1",

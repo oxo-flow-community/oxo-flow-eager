@@ -25,7 +25,8 @@ def stub_env(key):
     if val is not None:
         return val
     here = Path.cwd()
-    for p in [here] + list(here.parents):
+    search = [here] + list(here.parents) + [Path(sys.argv[0]).parent]
+    for p in search:
         marker = p / ".eager_stub_env.json"
         try:
             if marker.exists():
@@ -42,7 +43,8 @@ def log_path():
     if path:
         return path
     here = Path.cwd()
-    for p in [here] + list(here.parents):
+    search = [here] + list(here.parents) + [Path(sys.argv[0]).parent]
+    for p in search:
         marker = p / ".eager_stub_log"
         try:
             if marker.exists():
@@ -210,7 +212,11 @@ def do_samtools(args):
         bam = pos[0] if pos else "?"
         print(f"COLLATED|{bam}")
     elif sub == "mpileup":
-        print("MPILEUP|" + " ".join(rest))
+        ref = opt_value(rest, ["-f"])
+        if not ref or not Path(ref).exists():
+            print(f"stub samtools mpileup: reference missing {ref}", file=sys.stderr)
+            sys.exit(1)
+        print("MPILEUP|ref=" + ref + "|" + " ".join(rest))
     else:
         print(f"stub samtools: unsupported subcommand {sub}", file=sys.stderr)
         sys.exit(1)
@@ -290,24 +296,51 @@ def do_bowtie2(args):
 def do_circulargenerator(args):
     # Real circularmapper 1.93.5 writes the elongated FASTA as
     # <basename>_<ext>.<extension> (reference.fa -> reference_100.fa) and a
-    # small name-list marker <input>_<ext>_elongated containing the target.
+    # small changed-sequence marker <input>_<ext>_elongated containing one
+    # target name per elongated contig. On a missing target it STILL exits 0
+    # and writes an unmodified FASTA copy plus an empty marker.
     ext = opt_value(args, ["-e"])
     src = opt_value(args, ["-i"])
     target = opt_value(args, ["-s"])
     src_path = Path(src)
     out = f"{src_path.stem}_{ext}{src_path.suffix}"
-    if src_path.exists() and target and target in src_path.read_text(errors="replace"):
-        seq = src_path.read_text(errors="replace")
+    marker = f"{src_path.name}_{ext}_elongated"
+    if not src_path.exists():
+        print(f"stub circulargenerator: input missing {src}", file=sys.stderr)
+        sys.exit(1)
+    seq = src_path.read_text(errors="replace")
+    if target and target in seq:
         write(out, seq + f"\n>{target}_elongated_extra\nACGTACGTACGT\n")
-        write(f"{src_path.name}_{ext}_elongated", f"{target}\n")
+        write(marker, f"{target}\n")
     else:
-        # mirrors the real tool's silent no-output exit when the target is absent
-        pass
+        # Reproduce the real tool: exit 0, unmodified FASTA copy, empty marker.
+        write(out, seq)
+        write(marker, "")
 
 
 def do_realignsamfile(args):
+    # Real RealignSAMFile derives its changed-sequence list from the marker
+    # <absolute reference passed to -r>_<ext>_elongated. A missing/empty
+    # marker silently skips header shortening/splitting in the Java tool;
+    # the stub fails instead so tests catch marker-contract regressions.
     src = opt_value(args, ["-i"])
-    write("tmp_realigned.bam", f"REALIGNED|{src}\n")
+    ref = opt_value(args, ["-r"])
+    ext = opt_value(args, ["-e"])
+    if not src or not Path(src).exists():
+        print(f"stub realignsamfile: input missing {src}", file=sys.stderr)
+        sys.exit(1)
+    if not ref:
+        print("stub realignsamfile: missing -r reference", file=sys.stderr)
+        sys.exit(1)
+    ref_abs = str(Path(ref).resolve())
+    marker = Path(f"{ref_abs}_{ext}_elongated")
+    if not marker.exists() or marker.stat().st_size == 0:
+        print(f"stub realignsamfile: missing/empty changed-sequence marker {marker}",
+              file=sys.stderr)
+        sys.exit(1)
+    changed = marker.read_text(encoding="utf-8").split()
+    write("tmp_realigned.bam",
+          f"REALIGNED|ref={ref_abs}|ext={ext}|changed={','.join(changed)}|input={src}\n")
 
 
 def do_adapterremoval(args):
@@ -510,22 +543,29 @@ def do_gatk(args):
 
 
 def do_freebayes(args):
+    ref = opt_value(args, ["-f"])
+    if not ref or not Path(ref).exists():
+        print(f"stub freebayes: reference missing {ref}", file=sys.stderr)
+        sys.exit(1)
     pos = positional(args, {"-f", "-p", "-C", "-g"})
     bam = pos[-1] if pos else "?"
     if bam and not Path(bam).exists():
         print(f"stub freebayes: input missing {bam}", file=sys.stderr)
         sys.exit(1)
-    print(f"VCF|FREEBAYES|{bam}|{' '.join(args)}")
+    print(f"VCF|FREEBAYES|{bam}|ref={ref}|{' '.join(args)}")
 
 
 def do_angsd(args):
     out = opt_value(args, ["-out"])
-    fl = Path("bam.filelist")
-    bamlist = fl.read_text() if fl.exists() else ""
-    if not bamlist.strip():
-        print("stub angsd: empty bam.filelist", file=sys.stderr)
+    bamfile = opt_value(args, ["-bam"])
+    if not bamfile or not Path(bamfile).exists():
+        print(f"stub angsd: bam filelist missing {bamfile}", file=sys.stderr)
         sys.exit(1)
-    write(f"{out}.arg", f"ANGSD_ARG|{out}|{bamlist.strip()}|{' '.join(args)}\n")
+    bamlist = Path(bamfile).read_text()
+    if not bamlist.strip():
+        print(f"stub angsd: empty bam filelist {bamfile}", file=sys.stderr)
+        sys.exit(1)
+    write(f"{out}.arg", f"ANGSD_ARG|{out}|filelist={bamfile}|{bamlist.strip()}|{' '.join(args)}\n")
 
 
 def do_vcf2genome(args):
