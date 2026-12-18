@@ -79,8 +79,10 @@ grep -q '^run_convertinputbam = true$' .tmp.oxoflow
 "$OXO" dry-run .tmp.oxoflow --samples first:1 > /tmp/oxo-dryrun-bam-$$.txt 2>&1
 grep -qE "^  [0-9]+\. convert_bam_cohort_S1  \[run" /tmp/oxo-dryrun-bam-$$.txt \
   || { echo "convert_bam not scheduled in convert mode"; exit 1; }
-grep -qE "^  [0-9]+\. fastqc_baminput_cohort_S1  \[run" /tmp/oxo-dryrun-bam-$$.txt \
-  || { echo "fastqc_baminput not scheduled in convert mode"; exit 1; }
+grep -qE "^  [0-9]+\. input_reads_convert_cohort_S1  \[run" /tmp/oxo-dryrun-bam-$$.txt \
+  || { echo "input_reads_convert not scheduled in convert mode"; exit 1; }
+grep -qE "^  [0-9]+\. fastqc_cohort_S1  \[run" /tmp/oxo-dryrun-bam-$$.txt \
+  || { echo "fastqc not scheduled on the converted pair in convert mode"; exit 1; }
 grep -qE "^  [0-9]+\. adapter_removal_cohort_S1  \[run" /tmp/oxo-dryrun-bam-$$.txt \
   || { echo "adapter_removal must consume the converted pair in convert mode"; exit 1; }
 grep -q 'results/convert_bam/S1_R2.fastq.gz' /tmp/oxo-dryrun-bam-$$.txt
@@ -88,10 +90,23 @@ if grep -qE "^  [0-9]+\. indexinputbam[^ ]*  \[run" /tmp/oxo-dryrun-bam-$$.txt; 
   echo "indexinputbam must not run in convert mode (run_convertinputbam=true)"
   exit 1
 fi
-if grep -qE "^  [0-9]+\. fastqc_cohort_S1  \[run" /tmp/oxo-dryrun-bam-$$.txt; then
-  echo "raw fastqc must not run in convert mode (fastqc_baminput replaces it)"
+if grep -qE "^  [0-9]+\. input_reads_raw[^ ]*  \[run" /tmp/oxo-dryrun-bam-$$.txt; then
+  echo "input_reads_raw must not run in convert mode (input_reads_convert replaces it)"
   exit 1
 fi
 rm -f .tmp.oxoflow
+
+echo "==> stale intermediate precedence dry-run (stale files present, raw config still schedules raw mode)"
+mkdir -p results/convert_bam results/lanemerging results/FastP
+: > results/convert_bam/S1_R1.fastq.gz
+: > results/lanemerging/S1_R1_lanemerged.fq.gz
+: > results/FastP/S1_R1.pG.fq.gz
+"$OXO" dry-run main.oxoflow --samples first:1 --rerun > /tmp/oxo-dryrun-stale-$$.txt 2>&1
+grep -qE "^  [0-9]+\. input_reads_raw_cohort_S1  \[run" /tmp/oxo-dryrun-stale-$$.txt \
+  || { echo "stale intermediates hijacked raw-mode input staging"; exit 1; }
+rm -rf results .oxo-flow logs
+
+echo "==> executed branch/contract tests (engine + deterministic boundary stubs)"
+python3 test/test_branches.py --engine "$OXO"
 
 echo "PASS"
