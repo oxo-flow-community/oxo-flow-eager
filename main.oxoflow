@@ -1343,7 +1343,9 @@ time_limit = "4h"
 #      when they are unset the rule fails fast with upstream's
 #      error message — upstream exits 1 at workflow start (main.nf
 #      74-78), oxo-flow has no params-validation stage, so the guard
-#      lives in the rule shell.
+#      lives in the rule shell. Declared outputs are the three files
+#      real pileupCaller 1.5.2 writes with -e (snp/geno/ind); it does
+#      not write eigenstratgeno or sites.
 # ------------------------------------------------------------------
 [[rules]]
 name = "genotyping_pileupcaller"
@@ -1358,9 +1360,7 @@ expand_inputs = [
 ]
 output = [
     "results/genotyping/pileupcaller.double.snp",
-    "results/genotyping/pileupcaller.double.eigenstratgeno",
     "results/genotyping/pileupcaller.double.geno",
-    "results/genotyping/pileupcaller.double.sites",
     "results/genotyping/pileupcaller.double.ind",
 ]
 shell = '''
@@ -1389,11 +1389,48 @@ BED_ARGS=""
 SNP_ARGS=""
 if [ -n "{config.pileupcaller_bedfile}" ]; then BED_ARGS="-l $ROOT/{config.pileupcaller_bedfile}"; fi
 if [ -n "{config.pileupcaller_snpfile}" ]; then SNP_ARGS="-f $ROOT/{config.pileupcaller_snpfile}"; fi
+# {input} contains BOTH the declared reference inputs and the expand_inputs
+# BAM list. Separate them explicitly: only *.bam positionals may reach
+# samtools mpileup; the reference is passed only via -f. Fail closed on any
+# unexpected/non-BAM or empty path instead of passing it as an alignment.
+BAMS=()
+for f in {input}; do
+  case "$f" in
+    *.bam)
+      if [ ! -s "$ROOT/$f" ]; then
+        echo "[oxo-flow-eager] error: missing/empty BAM input '$f' for pileupCaller." >&2
+        exit 1
+      fi
+      BAMS+=("$ROOT/$f")
+      ;;
+    results/reference_genome/fasta_index/reference.fa|results/reference_genome/fasta_index/reference.fa.fai)
+      ;;
+    *)
+      echo "[oxo-flow-eager] error: unexpected non-BAM input '$f' for pileupCaller (only BAMs plus canonical reference.fa/.fai are declared)." >&2
+      exit 1
+      ;;
+  esac
+done
+if [ "${#BAMS[@]}" -eq 0 ]; then
+  echo "[oxo-flow-eager] error: no BAM inputs resolved for pileupCaller." >&2
+  exit 1
+fi
+REF_FASTA="$ROOT/results/reference_genome/fasta_index/reference.fa"
+if [ ! -s "$REF_FASTA" ]; then
+  echo "[oxo-flow-eager] error: canonical reference FASTA missing: $REF_FASTA" >&2
+  exit 1
+fi
+for b in "${BAMS[@]}"; do
+  if ! samtools quickcheck -v "$b"; then
+    echo "[oxo-flow-eager] error: invalid BAM input '$b' for pileupCaller (samtools quickcheck failed)." >&2
+    exit 1
+  fi
+done
 mkdir -p results/genotyping
 cd results/genotyping
-rm -f pileupcaller.double.snp pileupcaller.double.eigenstratgeno pileupcaller.double.geno pileupcaller.double.sites pileupcaller.double.ind
+rm -f pileupcaller.double.snp pileupcaller.double.geno pileupcaller.double.ind
 # shellcheck disable=SC2086
-samtools mpileup -B --ignore-RG -q {config.pileupcaller_min_map_quality} -Q {config.pileupcaller_min_base_quality} $BED_ARGS -f "$ROOT/results/reference_genome/fasta_index/reference.fa" $(for f in {input}; do echo "$ROOT/$f "; done) | pileupCaller --{config.pileupcaller_method} $TRANSITIONS --sampleNames {config.samples_list} $SNP_ARGS -e pileupcaller.double
+samtools mpileup -B --ignore-RG -q {config.pileupcaller_min_map_quality} -Q {config.pileupcaller_min_base_quality} $BED_ARGS -f "$REF_FASTA" "${BAMS[@]}" | pileupCaller --{config.pileupcaller_method} $TRANSITIONS --sampleNames {config.samples_list} $SNP_ARGS -e pileupcaller.double
 '''
 tags = ["genotyping"]
 
@@ -1415,9 +1452,7 @@ description = "SNP coverage summary with eigenstrat_snp_coverage + parse_snp_cov
 when = "config.run_genotyping && config.genotyping_tool == 'pileupcaller'"
 input = [
     "results/genotyping/pileupcaller.double.snp",
-    "results/genotyping/pileupcaller.double.eigenstratgeno",
     "results/genotyping/pileupcaller.double.geno",
-    "results/genotyping/pileupcaller.double.sites",
     "results/genotyping/pileupcaller.double.ind",
 ]
 output = [

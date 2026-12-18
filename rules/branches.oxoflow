@@ -834,9 +834,11 @@ fi
 ROOT=$PWD
 mkdir -p results/genotyping
 cd results/genotyping
-rm -f {sample}.bam.filelist {sample}.angsd.arg {sample}.angsd.glf.gz
-echo "$ROOT/{input[0]}" > "{sample}.bam.filelist"
-angsd -bam "{sample}.bam.filelist" -nThreads {threads} -GL {config.angsd_glmodel} -doGlF {config.angsd_glformat} {config.angsd_majorminor_arg} {config.angsd_fasta_arg} -out {sample}.angsd
+rm -f {sample}.angsd.arg {sample}.angsd.glf.gz
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/eager-angsd-{sample}.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+echo "$ROOT/{input[0]}" > "$SCRATCH/{sample}.bam.filelist"
+angsd -bam "$SCRATCH/{sample}.bam.filelist" -nThreads {threads} -GL {config.angsd_glmodel} -doGlF {config.angsd_glformat} {config.angsd_majorminor_arg} {config.angsd_fasta_arg} -out {sample}.angsd
 if [ ! -s "{sample}.angsd.arg" ]; then
   echo "[oxo-flow-eager] error: angsd produced no {sample}.angsd.arg (expected at results/genotyping/{sample}.angsd.arg)." >&2
   exit 1

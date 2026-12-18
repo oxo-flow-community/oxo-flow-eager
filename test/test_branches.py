@@ -83,6 +83,23 @@ def read_lines(path):
     return read_text_any(path).splitlines()
 
 
+def mpileup_positional(args):
+    rest = args[1:] if args and args[0] == "mpileup" else args
+    out = []
+    skip = False
+    for a in rest:
+        if skip:
+            skip = False
+            continue
+        if a in ("-q", "-Q", "-l", "-f", "-d", "-r", "-D", "-t", "-T"):
+            skip = True
+            continue
+        if a.startswith("-"):
+            continue
+        out.append(a)
+    return out
+
+
 class Sandbox:
     def __init__(self, engine, stubbin, keep=False):
         self.engine = str(engine)
@@ -588,6 +605,19 @@ def mapper_matrix(sb):
     ok((cg_dir / "reference.fa_100_elongated").exists()
        and (cg_dir / "reference.fa_100_elongated").stat().st_size == 0,
        "stub circulargenerator missing target must write empty changed-sequence marker")
+
+    # Exact FASTA header matching: chr1 must not match chr10.
+    cg10 = sb.path("stub-cg-chr10")
+    cg10.mkdir(parents=True, exist_ok=True)
+    (cg10 / "reference.fa").write_text(">chr10 synthetic\nACGTACGTACGT\n")
+    r10 = subprocess.run(
+        [str(sb.stubbin / "circulargenerator"), "-e", "100", "-i", "reference.fa", "-s", "chr1"],
+        cwd=cg10, env=sb.env(None), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True)
+    ok(r10.returncode == 0
+       and (cg10 / "reference_100.fa").read_bytes() == (cg10 / "reference.fa").read_bytes()
+       and (cg10 / "reference.fa_100_elongated").stat().st_size == 0,
+       "stub circulargenerator must not substring-match chr1 against chr10")
 
     sb.clean()
     res, _ = sb.run("mapper=circularmapper", target="circulargenerator",
@@ -1143,7 +1173,7 @@ def config_value_guards(sb):
         if trans == "AllSites":
             ok("--skipTransitions" not in args and "--transitionsMissing" not in args,
                f"AllSites must not pass transition flags: {args}")
-        for ext in ("snp", "eigenstratgeno", "geno", "sites", "ind"):
+        for ext in ("snp", "geno", "ind"):
             ok(sb.path(f"results/genotyping/pileupcaller.double.{ext}").exists(),
                f"pileupcaller output {ext} missing")
         ok(has_call(calls, "samtools", "mpileup", "-l", "pileup.bed", "-f"),
@@ -1151,6 +1181,16 @@ def config_value_guards(sb):
         ok(any("-f" in pc[0]["args"] and "pileup.snp" in " ".join(pc[0]["args"])
                for _ in [0]) if pc else False,
            "pileupCaller must receive the SNP file with -f")
+        mp = [c for c in calls_of(calls, "samtools")
+              if c["args"] and c["args"][0] == "mpileup"]
+        pos = mpileup_positional(mp[0]["args"]) if mp else []
+        ok(len(mp) == 1
+           and pos == [str(sb.path("results/deduplication/S1/S1_rmdup.bam"))],
+           f"pileupcaller mpileup positional args must be exactly the BAM: {pos}")
+        ok(not any("reference.fa" in a for a in pos),
+           f"pileupcaller must never pass reference.fa/.fai as BAM positionals: {pos}")
+        ok(has_call(calls, "samtools", "quickcheck", "S1_rmdup.bam"),
+           "pileupcaller must quickcheck BAM inputs before mpileup")
         ok(sb.path("results/genotyping/double_eigenstrat_coverage_mqc.json").exists(),
            "parse_snp_cov.py output missing")
 
@@ -1177,6 +1217,39 @@ def config_value_guards(sb):
                     label="pileupcaller missing files guard")
     ok("must supply a bed file and a snp file" in res.stdout.lower(),
        "pileupcaller missing bed/snp guard message missing")
+
+    # Fail-closed BAM validation: when samtools quickcheck rejects the BAM,
+    # the rule must exit 1 and never call mpileup/pileupCaller.
+    sb.clean()
+    res, calls = sb.run("run_genotyping=true", "genotyping_tool=pileupcaller",
+                        "pileupcaller_bedfile=pileup.bed",
+                        "pileupcaller_snpfile=pileup.snp",
+                        target="genotyping_pileupcaller", expect=1,
+                        env_extra={"STUB_FAIL": "samtools",
+                                   "STUB_FAIL_ARGS": "quickcheck"},
+                        label="pileupcaller quickcheck failure")
+    ok("samtools quickcheck failed" in res.stdout,
+       "pileupcaller must fail closed with a clear error when quickcheck rejects a BAM")
+    ok(not any(c["tool"] == "samtools" and c["args"] and c["args"][0] == "mpileup"
+               for c in calls)
+       and not calls_of(calls, "pileupCaller"),
+       "pileupcaller must not run mpileup/pileupCaller after quickcheck failure")
+
+    # Direct quickcheck stub contract: valid BAM passes; missing, empty and
+    # non-BAM paths fail (mirrors real samtools quickcheck).
+    qc_dir = sb.path("stub-quickcheck")
+    qc_dir.mkdir(parents=True, exist_ok=True)
+    (qc_dir / "good.bam").write_text("FAKE_BAM\n")
+    (qc_dir / "empty.bam").write_text("")
+    (qc_dir / "notbam.txt").write_text("text\n")
+    for fname, want_zero in [("good.bam", True), ("missing.bam", False),
+                             ("empty.bam", False), ("notbam.txt", False)]:
+        r = subprocess.run(
+            [str(sb.stubbin / "samtools"), "quickcheck", "-v", fname],
+            cwd=qc_dir, env=sb.env(None, {"STUB_FAIL": "", "STUB_FAIL_ARGS": ""}),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        ok((r.returncode == 0) == want_zero,
+           f"stub samtools quickcheck {fname}: rc={r.returncode} stderr={r.stderr}")
 
 
 def hostremoval_and_failure(sb):
@@ -1270,11 +1343,8 @@ def genotyping_branches_executed(sb):
         for s in ("S1", "S2"):
             ok(any(f"{s}_rg.bam" in " ".join(c["args"]) for c in g3),
                f"genotyping_ug_rg must feed {s}_rg.bam into gatk3")
-            ok(not any(f"{s}_rmdup.bam" in " ".join(c["args"])
-                       and "UnifiedGenotyper" not in " ".join(c["args"])
-                       and "RealignerTargetCreator" in " ".join(c["args"])
-                       for c in g3),
-               f"genotyping_ug_rg must not feed {s}_rmdup.bam into RealignerTargetCreator")
+            ok(not any(f"{s}_rmdup.bam" in " ".join(c["args"]) for c in g3),
+               f"genotyping_ug_rg must never pass {s}_rmdup.bam to any gatk3 pass")
 
     # genotyping_angsd output path (declared parent vs workdir)
     sb.clean()
@@ -1282,20 +1352,21 @@ def genotyping_branches_executed(sb):
                         target="genotyping_angsd_cohort_S1", label="angsd branch")
     if res.returncode == 0:
         arg = sb.path("results/genotyping/S1.angsd.arg")
-        ok(arg.exists() and "ANGSD_ARG" in arg.read_text()
-           and "filelist=S1.bam.filelist" in arg.read_text(),
+        atxt = arg.read_text() if arg.exists() else ""
+        ok(arg.exists() and "ANGSD_ARG" in atxt
+           and "filelist=" in atxt and "eager-angsd-S1." in atxt
+           and "S1.bam.filelist" in atxt and "S1_rmdup.bam" in atxt,
            "angsd declared output results/genotyping/S1.angsd.arg missing/wrong")
         ok(not sb.path("results/genotyping/angsd/S1.angsd.arg").exists(),
            "angsd output must not land in results/genotyping/angsd/")
-        ok(sb.path("results/genotyping/S1.bam.filelist").exists()
-           and "S1_rmdup.bam" in sb.path("results/genotyping/S1.bam.filelist").read_text(),
-           "angsd per-sample filelist missing/wrong")
-        ok(not sb.path("results/genotyping/bam.filelist").exists(),
-           "angsd must not create shared results/genotyping/bam.filelist")
+        ok(not sb.path("results/genotyping/S1.bam.filelist").exists()
+           and not sb.path("results/genotyping/bam.filelist").exists(),
+           "angsd must not leave an undeclared/shared filelist in results/genotyping")
         ak = calls_of(calls, "angsd")
+        bamarg = ak[0]["args"][ak[0]["args"].index("-bam") + 1] if ak and "-bam" in ak[0]["args"] else ""
         ok(len(ak) == 1 and ak[0]["cwd"].endswith("results/genotyping")
-           and "S1.bam.filelist" in " ".join(ak[0]["args"]),
-           f"angsd must run in results/genotyping with S1.bam.filelist: {ak}")
+           and "eager-angsd-S1." in bamarg and bamarg.endswith("S1.bam.filelist"),
+           f"angsd must run in results/genotyping with per-sample scratch filelist: {ak}")
 
     # multi-sample ANGSD: per-sample filelists isolated under parallel execution
     sb.clean()
@@ -1304,18 +1375,20 @@ def genotyping_branches_executed(sb):
     if res.returncode == 0:
         for s in ("S1", "S2"):
             arg = sb.path(f"results/genotyping/{s}.angsd.arg")
-            fl = sb.path(f"results/genotyping/{s}.bam.filelist")
-            ok(arg.exists() and f"filelist={s}.bam.filelist" in arg.read_text(),
+            atxt = arg.read_text() if arg.exists() else ""
+            ok(arg.exists() and f"eager-angsd-{s}." in atxt
+               and f"{s}.bam.filelist" in atxt and f"{s}_rmdup.bam" in atxt,
                f"angsd multisample {s}: arg missing/wrong")
-            ok(fl.exists() and f"{s}_rmdup.bam" in fl.read_text(),
-               f"angsd multisample {s}: filelist missing/wrong")
-        ok(not sb.path("results/genotyping/bam.filelist").exists(),
-           "angsd multisample must not create shared bam.filelist")
+        ok(not list(sb.path("results/genotyping").glob("*.bam.filelist"))
+           and not sb.path("results/genotyping/bam.filelist").exists(),
+           "angsd multisample must not leave undeclared/shared filelists")
         ak = calls_of(calls, "angsd")
-        ok(len(ak) == 2
-           and {a["args"][a["args"].index("-bam") + 1] for a in ak}
-               == {"S1.bam.filelist", "S2.bam.filelist"},
-           f"angsd multisample must pass per-sample -bam filelists: {flattened(ak)}")
+        bamargs = {a["args"][a["args"].index("-bam") + 1] for a in ak
+                   if "-bam" in a["args"]}
+        ok(len(ak) == 2 and len(bamargs) == 2
+           and all(any(f"eager-angsd-{s}." in b and b.endswith(f"{s}.bam.filelist")
+                       for b in bamargs) for s in ("S1", "S2")),
+           f"angsd multisample must pass distinct per-sample scratch -bam filelists: {flattened(ak)}")
 
     # genotyping_hc output path/content
     sb.clean()
@@ -1496,9 +1569,38 @@ def post_ar_and_filter_executed(sb):
            "pileupcaller in BAM pass-through mode must schedule make_fasta_index")
         mp = [c for c in calls_of(calls, "samtools")
               if c["args"] and c["args"][0] == "mpileup"]
+        pos = mpileup_positional(mp[0]["args"]) if mp else []
         ok(mp and "reference.fa" in " ".join(mp[0]["args"]),
            f"pileupcaller mpileup must use the reference: {flattened(mp)}")
+        ok(pos == [str(sb.path("results/deduplication/S1/S1_rmdup.bam"))],
+           f"pileupcaller BAM-mode positionals must be exactly the BAM: {pos}")
+        ok(not any("reference.fa" in a for a in pos),
+           f"pileupcaller BAM mode must never pass reference files as BAMs: {pos}")
+        ok(has_call(calls, "samtools", "quickcheck", "S1_rmdup.bam"),
+           "pileupcaller BAM mode must quickcheck the BAM")
         ok(bool(calls_of(calls, "pileupCaller")), "pileupCaller not called in BAM mode")
+
+    # Stub-level samtools mpileup contract: reference positionals rejected,
+    # BAM-only positionals accepted (mirrors real samtools 1.12).
+    mp_dir = sb.path("stub-mpileup-check")
+    mp_dir.mkdir(parents=True, exist_ok=True)
+    (mp_dir / "reference.fa").write_text(">chr1\nACGT\n")
+    (mp_dir / "reference.fa.fai").write_text("chr1\t4\t6\t4\t5\n")
+    (mp_dir / "S1.bam").write_text("FAKE_BAM\n")
+    bad_mp = subprocess.run(
+        [str(sb.stubbin / "samtools"), "mpileup", "-B", "--ignore-RG", "-q", "30", "-Q", "30",
+         "-f", "reference.fa", "reference.fa", "reference.fa.fai", "S1.bam"],
+        cwd=mp_dir, env=sb.env(None), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True)
+    ok(bad_mp.returncode != 0,
+       "samtools mpileup stub must reject reference.fa/.fai as positional inputs")
+    good_mp = subprocess.run(
+        [str(sb.stubbin / "samtools"), "mpileup", "-B", "--ignore-RG", "-q", "30", "-Q", "30",
+         "-f", "reference.fa", "S1.bam"],
+        cwd=mp_dir, env=sb.env(None), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True)
+    ok(good_mp.returncode == 0 and "bams=S1.bam" in good_mp.stdout,
+       f"samtools mpileup stub must accept BAM-only positional input: {good_mp.stdout} {good_mp.stderr}")
 
     # lanemerge route also fails fast on single_end=true
     sb.clean()

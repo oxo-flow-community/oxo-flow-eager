@@ -211,12 +211,47 @@ def do_samtools(args):
         pos = positional(rest, {"-@", "-O"})
         bam = pos[0] if pos else "?"
         print(f"COLLATED|{bam}")
+    elif sub == "quickcheck":
+        pos = positional(rest, set())
+        if not pos:
+            print("stub samtools quickcheck: no BAM files", file=sys.stderr)
+            sys.exit(1)
+        for f in pos:
+            if not f.endswith(".bam") or not Path(f).exists() or Path(f).stat().st_size == 0:
+                print(f"stub samtools quickcheck: bad BAM {f}", file=sys.stderr)
+                sys.exit(1)
     elif sub == "mpileup":
         ref = opt_value(rest, ["-f"])
         if not ref or not Path(ref).exists():
             print(f"stub samtools mpileup: reference missing {ref}", file=sys.stderr)
             sys.exit(1)
-        print("MPILEUP|ref=" + ref + "|" + " ".join(rest))
+        bed = opt_value(rest, ["-l"])
+        if bed and not Path(bed).exists():
+            print(f"stub samtools mpileup: bed missing {bed}", file=sys.stderr)
+            sys.exit(1)
+        # Positional arguments must be BAM files; reference FASTA/FAI passed
+        # as positionals would fail in real samtools ("Exec format error").
+        bams = []
+        skip = False
+        for a in rest:
+            if skip:
+                skip = False
+                continue
+            if a in ("-q", "-Q", "-l", "-f", "-d", "-r", "-D", "-t", "-T"):
+                skip = True
+                continue
+            if a.startswith("-"):
+                continue
+            bams.append(a)
+        if not bams:
+            print("stub samtools mpileup: no positional BAM inputs", file=sys.stderr)
+            sys.exit(1)
+        for b in bams:
+            if not b.endswith(".bam") or not Path(b).exists():
+                print(f"stub samtools mpileup: positional input is not a valid BAM: {b}",
+                      file=sys.stderr)
+                sys.exit(1)
+        print("MPILEUP|ref=" + ref + "|bams=" + ",".join(bams) + "|" + " ".join(rest))
     else:
         print(f"stub samtools: unsupported subcommand {sub}", file=sys.stderr)
         sys.exit(1)
@@ -309,7 +344,9 @@ def do_circulargenerator(args):
         print(f"stub circulargenerator: input missing {src}", file=sys.stderr)
         sys.exit(1)
     seq = src_path.read_text(errors="replace")
-    if target and target in seq:
+    headers = [line[1:].split()[0] for line in seq.splitlines()
+               if line.startswith(">") and line[1:].split()]
+    if target and target in headers:
         write(out, seq + f"\n>{target}_elongated_extra\nACGTACGTACGT\n")
         write(marker, f"{target}\n")
     else:
@@ -484,7 +521,7 @@ def do_pileupcaller(args):
     except Exception:
         pass
     prefix = opt_value(args, ["-e"]) or "pileupcaller.double"
-    for ext in ("snp", "eigenstratgeno", "geno", "sites", "ind"):
+    for ext in ("snp", "geno", "ind"):
         write(f"{prefix}.{ext}", f"PILEUPCALLER|{ext}|{' '.join(args)}\n")
 
 

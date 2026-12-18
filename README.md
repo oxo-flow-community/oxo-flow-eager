@@ -273,11 +273,11 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | additional_library_merge | — | samtools 1.12 | not applicable — data model: same constraint as `library_merge` (merges the per-library bam_trim BAMs, main.nf 2320); the port has one BAM per sample per stage |
 | seqtype_merge | — | samtools 1.12 | not applicable — data model: upstream merges the per-seqtype mapped BAMs of mixed PE/SE libraries into one BAM per library (`samtools merge`, main.nf 1597); the port is pure-PE (sample = text before `_R1`/`_R2`) with one mapped BAM per sample, so there are no mixed-PE/SE BAMs to merge. Convert SE samples to PE or run SE-only samples separately |
 | qualimap | `qualimap` | qualimap 2.2.2d | Default path, ported: `qualimap bamqc -bam <rmdup bam> -nt 2 -outdir . -outformat "HTML" --java-mem-size=4G` verbatim; output lands in `results/qualimap/<bam-base>_bamqc/` as upstream |
-| genotyping_pileupcaller | `genotyping_pileupcaller` | samtools 1.12, sequencetools 1.5.2 | Off by default (`run_genotyping=false`). Verbatim: `samtools mpileup -B --ignore-RG -q 30 -Q 30 [-l <bed>] -f <fasta> <bams> \| pileupCaller --<pileupcaller_method> [transition flag] --sampleNames <csv> [-f <snp>] -e pileupcaller.double`. `pileupcaller_method` (`randomHaploid|randomDiploid|majorityCall`) and `pileupcaller_transitions_mode` (`AllSites|SkipTransitions|TransitionsMissing`) are wired and invalid values fail fast; `genotyping_source` other than `raw` fails fast; `-l`/`-f` require `pileupcaller_bedfile`/`pileupcaller_snpfile` (fail-fast guard, upstream exit-1 parity). Stale outputs are cleared before the call |
+| genotyping_pileupcaller | `genotyping_pileupcaller` | samtools 1.12, sequencetools 1.5.2 | Off by default (`run_genotyping=false`). Declares reference.fa/.fai inputs for scheduling plus the BAM fan-in via `expand_inputs`; the shell explicitly separates `{input}` into BAM positionals vs the declared reference files (fail-closed on unexpected/empty inputs), validates each BAM with `samtools quickcheck -v`, and passes the reference only via `-f` — never as a positional BAM. Verbatim command: `samtools mpileup -B --ignore-RG -q 30 -Q 30 [-l <bed>] -f <fasta> <bams...> \| pileupCaller --<pileupcaller_method> [transition flag] --sampleNames <csv> [-f <snp>] -e pileupcaller.double`. `pileupcaller_method` (`randomHaploid|randomDiploid|majorityCall`) and `pileupcaller_transitions_mode` (`AllSites|SkipTransitions|TransitionsMissing`) are wired and invalid values fail fast; `genotyping_source` other than `raw` fails fast; `-l`/`-f` require `pileupcaller_bedfile`/`pileupcaller_snpfile` (fail-fast guard, upstream exit-1 parity). Declared outputs match what real pileupCaller 1.5.2 writes: `results/genotyping/pileupcaller.double.{snp,geno,ind}` (no `.eigenstratgeno`/`.sites`); stale outputs are cleared before the call, and `eigenstrat_snp_coverage` consumes those three files |
 | genotyping_ug | `genotyping_ug` (+ `genotyping_ug_rg`) | gatk3 3.5, bgzip | GATK3 RealignerTargetCreator → IndelRealigner → UnifiedGenotyper → bgzip; `when = run_genotyping && genotyping_tool == 'ug'`. When `run_multivcfanalyzer=true`, `picard_addorreplacereadgroups` runs first and `genotyping_ug_rg` consumes `results/genotyping/{sample}_rg.bam` (upstream `ch_readgroup_replacement_for_ug`); otherwise `genotyping_ug` consumes the rmdup BAM. Both declare the reference dictionary input and write `results/genotyping/{sample}.unifiedgenotyper.vcf.gz` |
 | genotyping_hc | `genotyping_hc` | gatk4 4.2.0.0, bgzip | verbatim HaplotypeCaller flags + bgzip; `when = run_genotyping && genotyping_tool == 'hc'` |
 | genotyping_freebayes | `genotyping_freebayes` | freebayes 1.3.5, bgzip | `freebayes -f <canonical reference.fa> ... <rmdup bam>` + bgzip; declares both rmdup BAM and `results/reference_genome/fasta_index/reference.fa` (+ `.fai`) inputs so targeted genotyping/BAM pass-through schedules the reference; `when = run_genotyping && genotyping_tool == 'freebayes'` |
-| genotyping_angsd | `genotyping_angsd` | angsd 0.935 | Runs in `results/genotyping/` with a per-sample `{sample}.bam.filelist` (no shared `bam.filelist` race), invokes `angsd -bam {sample}.bam.filelist -GL -doGlF -out {sample}.angsd`, and fails fast if `results/genotyping/{sample}.angsd.arg` is not produced; `when = run_genotyping && genotyping_tool == 'angsd'` |
+| genotyping_angsd | `genotyping_angsd` | angsd 0.935 | Runs in `results/genotyping/` with a per-sample filelist under a `mktemp -d` scratch directory (trap-cleaned; no shared `bam.filelist` and no undeclared filelist left in `results/`), invokes `angsd -bam <scratch>/{sample}.bam.filelist -GL -doGlF -out {sample}.angsd`, and fails fast if `results/genotyping/{sample}.angsd.arg` is not produced; `when = run_genotyping && genotyping_tool == 'angsd'` |
 | bcftools_stats | `bcftools_stats` | bcftools 1.12 | `bcftools stats <vcf.gz> -F <fasta>`; `when = config.run_bcftools_stats` (source VCF via `bcftools_stats_source`) |
 | eigenstrat_snp_coverage | `eigenstrat_snp_coverage` | eigenstratdatabasetools 1.0.2, python 3.9.4 | Off by default, same as upstream. Verbatim: `eigenstrat_snp_coverage -i pileupcaller.double >double_eigenstrat_coverage.txt` + `parse_snp_cov.py` (bundled upstream script, called via `python3 scripts/parse_snp_cov.py` — oxo-flow does not auto-add `bin/` to PATH) |
 | metagenomic_complexity_filter | `metagenomic_complexity_filter` | bbduk 38.92 | verbatim `bbduk.sh -Xmx<g>g in=... threads=N entropymask=f entropy=<entropy> out=<in>_lowcomplexityremoved.fq.gz 2> <in>_bbduk.stats` — the output keeps upstream's `${input}_lowcomplexityremoved.fq.gz` naming; `when = metagenomic_complexity_filter && run_bam_filtering && bam_unmapped_type == 'fastq'` (upstream validates the same combination at workflow start, main.nf 115-122) |
@@ -383,11 +383,18 @@ Additional deviations from upstream (all on the default path):
     `vcf2genome` copies/decompresses the VCF in `results/consensus_sequence/`
     (shared UG VCF untouched), `multivcfanalyzer` decompresses copies in its
     own workdir before running, and `genotyping_angsd` writes the declared
-    `results/genotyping/{sample}.angsd.arg` using a per-sample
-    `{sample}.bam.filelist`. UG + MultiVCFAnalyzer routes through
+    `results/genotyping/{sample}.angsd.arg` using a per-sample filelist in a
+    trap-cleaned `mktemp -d` scratch (no undeclared filelist in `results/`).
+    UG + MultiVCFAnalyzer routes through
     `picard_addorreplacereadgroups` → `{sample}_rg.bam` via
     `genotyping_ug_rg`; `genotyping_freebayes` and
-    `genotyping_pileupcaller` declare the canonical reference inputs;
+    `genotyping_pileupcaller` declare the canonical reference inputs, and
+    `genotyping_pileupcaller` filters `{input}` to BAM-only positionals
+    (validated with `samtools quickcheck`, unexpected inputs fail closed;
+    reference only via `-f`, with 3 declared outputs matching real
+    pileupCaller 1.5.2: `.snp`, `.geno`, `.ind`); `genotyping_angsd` keeps
+    its per-sample filelist in a `mktemp -d` scratch cleaned by trap (no
+    undeclared filelist);
     `multivcfanalyzer` is gated on `gatk_ploidy == 2`; `multivcf_samples`
     defaults to `["S1", "S2"]` (documented override). `single_end=true`
     fails fast on every route (FASTQ, lanemerge, BAM pass-through, BAM
@@ -486,7 +493,7 @@ wiring, env pins, config guards), a 44-case engine dry-run plan matrix
 (every gated branch/config combination must be reachable with no
 `unreachable` rules), and executed runs against the real oxo-flow engine in
 a temporary workdir with deterministic boundary stubs
-(`test/stub_tools.py`) — 800 assertions covering all four mappers with and
+(`test/stub_tools.py`) — 813 assertions covering all four mappers with and
 without AdapterRemoval (collapsed/paired mapping_reads contracts), the 2x2
 skip matrix, the full AdapterRemoval flag matrix (8 combinations), stale-file
 precedence and mode toggles, BAM pass-through/convert, lanemerge, fastp,
@@ -495,15 +502,20 @@ collapsed/paired wiring into mapping and FastQC, unzip reference, genotyping
 branch paths (`genotyping_ug`/`genotyping_ug_rg`/`hc`/`freebayes`/`angsd`,
 `vcf2genome`, `multivcfanalyzer`, `bcftools_stats`, RG replacement),
 per-sample ANGSD filelists and multi-sample parallel execution,
-reference-dependency tests under BAM pass-through, large_ref indexing,
-single_end guards on every route (including lanemerge), failure injection,
-rerun recovery and numeric/content/gzip validation checks. The stub
-pigz/fastp/bgzip and AdapterRemoval parts write real gzip streams and tests
-assert valid gzip content; circulargenerator's stub mirrors the real
-1.93.5 missing-target behavior (exit 0 + unmodified FASTA + empty marker)
-and realignsamfile's stub derives `<ref>_<ext>_elongated` from `-r` and
-fails when absent, so marker-contract regressions are caught. Multi-sample
-`-j 2` tests cover circularmapper scratch isolation and ANGSD filelists.
+reference-dependency tests under BAM pass-through, pileupcaller BAM-only
+positional contract + 3-file real output contract + stub-level
+negative/positive mpileup argument checks, quickcheck fail-closed
+failure injection and quickcheck stub contracts,
+large_ref indexing, single_end guards on every route (including lanemerge),
+failure injection, rerun recovery and numeric/content/gzip validation
+checks. The stub pigz/fastp/bgzip and AdapterRemoval parts write real gzip
+streams and tests assert valid gzip content; circulargenerator's stub
+mirrors the real 1.93.5 missing-target behavior (exit 0 + unmodified FASTA
++ empty marker; exact FASTA header matching), realignsamfile's stub derives
+`<ref>_<ext>_elongated` from `-r` and fails when absent, and the samtools
+mpileup stub rejects reference.fa/.fai positionals, so contract regressions
+are caught. Multi-sample `-j 2` tests cover circularmapper scratch
+isolation and ANGSD per-sample scratch filelists.
 The stubs assert command-line contracts and write deterministic marker
 outputs; they do not implement the algorithms. Real-tool evidence is
 recorded under **Live verification** below.
@@ -525,13 +537,14 @@ fixtures; no env installs):**
 | default chain (`multiqc` target = full 16-rule default plan) | 16/16 rules succeeded with real tools: `input_reads_raw`, `make_fasta_index`, `fastqc`, `pre_ar_reads_input`, `make_bwa_index`, `make_seq_dict`, `adapter_removal`, `mapping_reads_ar`, `bwa_aln`, `fastqc_after_clipping`, `markduplicates`, `preseq`, `samtools_flagstat`, `damageprofiler`, `qualimap`, `multiqc` |
 | `mapper=bwamem` (`samtools_flagstat` target) | 8/8 succeeded with real `bwa mem` consuming `mapping_reads` and writing canonical `results/mapping/bwa/S1_PE.mapped.bam` |
 | `mapper=bowtie2` (`samtools_flagstat` target) | 8/8 succeeded including `make_bt2_index`, `mapping_reads` and RG-tagged `bowtie2` |
-| `mapper=circularmapper` (`circulartarget=chr1`, `samtools_flagstat` target) | 8/8 succeeded with real `circulargenerator`/`bwa`/`realignsamfile`: elongated FASTA `reference_100.fa` (2,705 B), unmodified `reference.fa` copy (2,604 B) + 5-byte marker `reference.fa_100_elongated` (`chr1`) preserved together; BAM header `@SQ SN:chr1 LN:1800` (shortened from elongated 1900, proving RealignSAMFile consumed the marker; no IOException in log); mapped BAM 73,244 B; flagstat 3,585/3,635 mapped (98.62%) |
+| `mapper=circularmapper` (`circulartarget=chr1`, `samtools_flagstat` target) | 8/8 succeeded with real `circulargenerator`/`bwa`/`realignsamfile`: elongated FASTA `reference_100.fa` (2,705 B), unmodified `reference.fa` copy (2,604 B) + 5-byte marker `reference.fa_100_elongated` (`chr1`) preserved together; BAM header `@SQ SN:chr1 LN:1800` (shortened from elongated 1900, proving RealignSAMFile consumed the marker; no IOException in log); mapped BAM ~73.3 KB (73,244 B / 73,362 B across runs); flagstat 3,585/3,635 mapped (98.62%) |
 | `mapper=circularmapper` default `chrMT` (`circulargenerator` target) | **exit 1** on the fixture with explicit "did not elongate target 'chrMT' (empty/missing changed-sequence marker ...)" error; real tool writes unmodified FASTA+0-byte marker, now caught |
+| `run_genotyping=true genotyping_tool=pileupcaller` (`genotyping_pileupcaller` target) | 9/9 succeeded with real samtools 1.12 + pileupCaller 1.5.2 on a synthetic BED/SNP fixture: real `samtools mpileup` logged `[mpileup] 1 samples in 1 input files` (only the BAM positional; reference passed via `-f`), real pileupCaller logged `S1 1 1 8.0 8.0 8.0` and wrote the 3 declared outputs `pileupcaller.double.snp` (20 B), `.geno` (2 B), `.ind` (13 B). Direct contract probe: BAM-only positional exit 0 (50 lines); reference.fa/.fai as positionals exit 1 (`reference.fa.fai: Exec format error`) |
 | `run_post_ar_trimming=true` (`samtools_flagstat` target) | 9/9 succeeded: real fastp post-AR trim → `mapping_reads_postar` → `bwa_aln` → flagstat |
 | `skip_adapterremoval=true` (`samtools_flagstat` target) | 7/7 succeeded via `mapping_reads_prear` + paired `bwa_aln` branch |
 | `skip_deduplication=true` (`damageprofiler` target) | 9/9 succeeded via `mapping_reads_ar` + `dedup_passthrough` + downstream damageprofiler |
 | `adapter_removal` stage alone | 3/3 succeeded with real AdapterRemoval (4.0s) |
-| `test/run.sh` + `test/test_branches.py` | PASS on engine 0.36.1+b6702d36: 800 executed/stub assertions, 0 failed; 44 plan-matrix cases |
+| `test/run.sh` + `test/test_branches.py` | PASS on engine 0.36.1+b6702d36: 813 executed/stub assertions, 0 failed; 44 plan-matrix cases |
 | `validate` / `lint` | 74 rules, 0 errors (lint warnings only: intentional mutually exclusive shared-output writers) |
 
 Historical container-based run table (kept for provenance):
