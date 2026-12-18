@@ -329,11 +329,13 @@ def do_bowtie2(args):
 
 
 def do_circulargenerator(args):
-    # Real circularmapper 1.93.5 writes the elongated FASTA as
-    # <basename>_<ext>.<extension> (reference.fa -> reference_100.fa) and a
-    # small changed-sequence marker <input>_<ext>_elongated containing one
-    # target name per elongated contig. On a missing target it STILL exits 0
-    # and writes an unmodified FASTA copy plus an empty marker.
+    # Real circularmapper 1.93.5 CircularGenerator.java matches -s against
+    # sequence names with String.contains (substring, not exact ID): target
+    # chr1 matches chr10, and ALL substring-matching sequences are elongated
+    # and listed in the marker (one name per line, in FASTA order). A
+    # matched sequence shorter than -e aborts like the Java tool. On a
+    # missing target the real tool STILL exits 0 and writes an unmodified
+    # FASTA copy plus an empty marker.
     ext = opt_value(args, ["-e"])
     src = opt_value(args, ["-i"])
     target = opt_value(args, ["-s"])
@@ -343,15 +345,47 @@ def do_circulargenerator(args):
     if not src_path.exists():
         print(f"stub circulargenerator: input missing {src}", file=sys.stderr)
         sys.exit(1)
-    seq = src_path.read_text(errors="replace")
-    headers = [line[1:].split()[0] for line in seq.splitlines()
-               if line.startswith(">") and line[1:].split()]
-    if target and target in headers:
-        write(out, seq + f"\n>{target}_elongated_extra\nACGTACGTACGT\n")
-        write(marker, f"{target}\n")
+    try:
+        ext_n = int(ext)
+    except (TypeError, ValueError):
+        print(f"stub circulargenerator: invalid extension {ext}", file=sys.stderr)
+        sys.exit(1)
+    records = []
+    cur_header = None
+    cur_seq = []
+    for line in src_path.read_text(errors="replace").splitlines():
+        if line.startswith(">"):
+            if cur_header is not None:
+                records.append((cur_header, "".join(cur_seq)))
+            cur_header = line
+            cur_seq = []
+        elif cur_header is not None:
+            cur_seq.append(line.strip())
+    if cur_header is not None:
+        records.append((cur_header, "".join(cur_seq)))
+    if not records:
+        print(f"stub circulargenerator: no FASTA records in {src}", file=sys.stderr)
+        sys.exit(1)
+    matched = []
+    out_records = []
+    for header, seq in records:
+        fields = header[1:].split()
+        name = fields[0] if fields else ""
+        if target and target in name:
+            if len(seq) < ext_n:
+                print("stub circulargenerator: cannot extend sequence with a value longer than the actual sequence",
+                      file=sys.stderr)
+                sys.exit(1)
+            matched.append(name)
+            out_records.append(f"{header}\n{seq}{seq[:ext_n]}\n")
+        else:
+            out_records.append(f"{header}\n{seq}\n")
+    if matched:
+        write(out, "".join(out_records))
+        write(marker, "".join(name + "\n" for name in matched))
     else:
         # Reproduce the real tool: exit 0, unmodified FASTA copy, empty marker.
-        write(out, seq)
+        write(out, src_path.read_text(errors="replace"))
         write(marker, "")
 
 
@@ -603,6 +637,7 @@ def do_angsd(args):
         print(f"stub angsd: empty bam filelist {bamfile}", file=sys.stderr)
         sys.exit(1)
     write(f"{out}.arg", f"ANGSD_ARG|{out}|filelist={bamfile}|{bamlist.strip()}|{' '.join(args)}\n")
+    write_gz(f"{out}.glf.gz", f"ANGSD_GLF|{out}|filelist={bamfile}\n")
 
 
 def do_vcf2genome(args):

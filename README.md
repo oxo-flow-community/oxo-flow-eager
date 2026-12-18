@@ -247,7 +247,7 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | bwamem | `bwamem` | bwa 0.7.17, samtools 1.12 | `bwa mem -t N` + sort + index with the eager @RG string; `when = config.mapper == 'bwamem'`. Collapsed mode maps `mapping_reads` R1 single-end; `skip_adapterremoval=true` passes R1+R2. Writes canonical `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bai`) |
 | bowtie2 | `bowtie2` | bowtie2 2.4.4, samtools 1.12 | Collapsed branch `bowtie2 -x reference -U <mapping_reads R1>`; `skip_adapterremoval=true` uses `-1/-2` on `mapping_reads` R1/R2. Emits `--rg-id`/`--rg` read-group metadata and writes the canonical mapped-BAM path (+ `.bai`); `when = config.mapper == 'bowtie2'` |
 | makeBT2Index | `make_bt2_index` | bowtie2 2.4.4 | `bowtie2-build` into `results/reference_genome/bt2_index/`; `when = config.mapper == 'bowtie2'` |
-| circulargenerator | `circulargenerator` | circularmapper 1.93.5, bwa | Copies the canonical reference into `results/reference_genome/circularmapper_index/reference.fa`, runs `circulargenerator -e -i -s`, and keeps the tool's three related outputs together: elongated FASTA `reference_<ext>.fa`, the changed-sequence marker `reference.fa_<ext>_elongated`, and the unmodified `reference.fa` copy (`RealignSAMFile` derives `<reference passed to -r>_<ext>_elongated`). Real 1.93.5 exits 0 on a missing target writing an UNMODIFIED FASTA copy + 0-byte marker, so the rule fails fast unless the marker is non-empty AND the elongated FASTA differs from the reference; it then runs `bwa index reference_<ext>.fa` (indexing the FASTA, never the marker). The bundled fixture has no `chrMT`; default `circulartarget=chrMT` therefore fails fast, and `circulartarget=chr1` exercises the real branch on the fixture |
+| circulargenerator | `circulargenerator` | circularmapper 1.93.5, bwa | Copies the canonical reference into `results/reference_genome/circularmapper_index/reference.fa`, runs `circulargenerator -e -i -s`, and keeps the tool's three related outputs together: elongated FASTA `reference_<ext>.fa`, the changed-sequence marker `reference.fa_<ext>_elongated`, and the unmodified `reference.fa` copy (`RealignSAMFile` derives `<reference passed to -r>_<ext>_elongated`). Real 1.93.5 matches `-s` against sequence names with `String.contains` (substring, NOT exact ID): target `chr1` also matches `chr10`/`chr11`, and every substring-matching sequence is elongated and listed in the marker (one name per line, FASTA order). The rule preserves this upstream behavior (multi-match is accepted and realigns all matched contigs; documented, with a unique target recommended when only one contig should be circularized). Real 1.93.5 exits 0 on a missing target writing an UNMODIFIED FASTA copy + 0-byte marker, so the rule fails fast unless the marker is non-empty AND the elongated FASTA differs from the reference; it then runs `bwa index reference_<ext>.fa` (indexing the FASTA, never the marker). The bundled fixture has no `chrMT`; default `circulartarget=chrMT` therefore fails fast, and `circulartarget=chr1` exercises the real branch on the fixture (unique there: only `chr1`/`chr2` headers) |
 | circularmapper | `circularmapper` | bwa + circularmapper 1.93.5 | Consumes `mapping_reads` R1/R2, elongated FASTA `reference_<ext>.fa`, the unmodified `reference.fa`, and the changed-sequence marker. Collapsed `bwa aln`/`bwa samse` or paired `bwa aln` R1/R2 + `bwa sampe` (`skip_adapterremoval=true`) feeds `realignsamfile -r reference.fa -e <ext>` with the marker beside `-r` so header shortening/splitting/re-projection actually run; `bwa index`/`aln` never see the marker. All intermediates (`tmp.out`, `tmp_realigned.bam`, `.sai`) live in a per-sample `mktemp -d` scratch with an `EXIT` trap, so parallel samples do not race; final output is canonical `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bai`) |
 | convertBam | `convert_bam` | samtools 1.12, pigz | BAM-to-FASTQ mode: `when = config.bam_input && config.run_convertinputbam`. Extracts a PAIR: `samtools collate -O -u \| samtools fastq -1/-2 -s /dev/null -0 /dev/null -n -F 0x900` + pigz (samtools fastq -1/-2 write FILES, not stdout; collate ensures mate pairing for the unique-QNAME requirement). Deviation from upstream's SE-only shape: the port is pure-PE. WIRED: `input_reads_convert` stages the pair into `results/read_input/`, feeding the single `fastqc` rule, fastp (when enabled) and `adapter_removal`; stale temp/declared outputs are cleared before conversion. Fixture `test/fixtures/bam/S1.bam` is dry-run-tested in test/run.sh and executed in test/test_branches.py |
 | indexinputbam | `indexinputbam` | samtools 1.12 | Verbatim gate (`bam != 'NA' && !run_convertinputbam` → `config.bam_input && !config.run_convertinputbam`) and script (`samtools index` with `-c` under `large_ref=true`; output tuple includes `.bai`). Copies the input BAM to the canonical mapped-BAM path `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bam.bai`) so the whole downstream chain (flagstat, markduplicates/dedup/passthrough, preseq, damageprofiler, qualimap, ...) consumes it unchanged; FASTQ preprocessing is when-gated off in this mode. Naming compromise: the CSI index produced by `-c` lands in a `.bai`-named file (upstream emits `*.{bai,csi}`) |
@@ -277,7 +277,7 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | genotyping_ug | `genotyping_ug` (+ `genotyping_ug_rg`) | gatk3 3.5, bgzip | GATK3 RealignerTargetCreator → IndelRealigner → UnifiedGenotyper → bgzip; `when = run_genotyping && genotyping_tool == 'ug'`. When `run_multivcfanalyzer=true`, `picard_addorreplacereadgroups` runs first and `genotyping_ug_rg` consumes `results/genotyping/{sample}_rg.bam` (upstream `ch_readgroup_replacement_for_ug`); otherwise `genotyping_ug` consumes the rmdup BAM. Both declare the reference dictionary input and write `results/genotyping/{sample}.unifiedgenotyper.vcf.gz` |
 | genotyping_hc | `genotyping_hc` | gatk4 4.2.0.0, bgzip | verbatim HaplotypeCaller flags + bgzip; `when = run_genotyping && genotyping_tool == 'hc'` |
 | genotyping_freebayes | `genotyping_freebayes` | freebayes 1.3.5, bgzip | `freebayes -f <canonical reference.fa> ... <rmdup bam>` + bgzip; declares both rmdup BAM and `results/reference_genome/fasta_index/reference.fa` (+ `.fai`) inputs so targeted genotyping/BAM pass-through schedules the reference; `when = run_genotyping && genotyping_tool == 'freebayes'` |
-| genotyping_angsd | `genotyping_angsd` | angsd 0.935 | Runs in `results/genotyping/` with a per-sample filelist under a `mktemp -d` scratch directory (trap-cleaned; no shared `bam.filelist` and no undeclared filelist left in `results/`), invokes `angsd -bam <scratch>/{sample}.bam.filelist -GL -doGlF -out {sample}.angsd`, and fails fast if `results/genotyping/{sample}.angsd.arg` is not produced; `when = run_genotyping && genotyping_tool == 'angsd'` |
+| genotyping_angsd | `genotyping_angsd` | angsd 0.935 | Runs in `results/genotyping/` with a per-sample filelist under a `mktemp -d` scratch directory (trap-cleaned; no shared `bam.filelist` and no undeclared filelist left in `results/`), invokes `angsd -bam <scratch>/{sample}.bam.filelist -GL -doGlF -out {sample}.angsd`, and declares both real default outputs `results/genotyping/{sample}.angsd.arg` and `{sample}.angsd.glf.gz` (real angsd 0.935 with `-doGlF 4` writes both); fails fast if `.arg` is not produced; `when = run_genotyping && genotyping_tool == 'angsd'` |
 | bcftools_stats | `bcftools_stats` | bcftools 1.12 | `bcftools stats <vcf.gz> -F <fasta>`; `when = config.run_bcftools_stats` (source VCF via `bcftools_stats_source`) |
 | eigenstrat_snp_coverage | `eigenstrat_snp_coverage` | eigenstratdatabasetools 1.0.2, python 3.9.4 | Off by default, same as upstream. Verbatim: `eigenstrat_snp_coverage -i pileupcaller.double >double_eigenstrat_coverage.txt` + `parse_snp_cov.py` (bundled upstream script, called via `python3 scripts/parse_snp_cov.py` — oxo-flow does not auto-add `bin/` to PATH) |
 | metagenomic_complexity_filter | `metagenomic_complexity_filter` | bbduk 38.92 | verbatim `bbduk.sh -Xmx<g>g in=... threads=N entropymask=f entropy=<entropy> out=<in>_lowcomplexityremoved.fq.gz 2> <in>_bbduk.stats` — the output keeps upstream's `${input}_lowcomplexityremoved.fq.gz` naming; `when = metagenomic_complexity_filter && run_bam_filtering && bam_unmapped_type == 'fastq'` (upstream validates the same combination at workflow start, main.nf 115-122) |
@@ -372,19 +372,26 @@ Additional deviations from upstream (all on the default path):
     `reference.fa` copy are KEPT beside each other because `RealignSAMFile`
     derives `<reference passed to -r>_<ext>_elongated` from `-r` (deleting
     the marker silently skips header shortening/boundary re-projection, and
-    drops mapped reads with filtering). Real 1.93.5 exits 0 on a missing
-    target by writing an unmodified FASTA copy + 0-byte marker, so the rule
-    fails fast unless the marker is non-empty AND the FASTA differs from the
-    reference. `circularmapper` runs in a per-sample `mktemp -d` scratch with
-    an `EXIT` trap (no shared `tmp.out`/`tmp_realigned.bam` race). Fixture
-    has `chr1`/`chr2`, no `chrMT`: default `chrMT` fails fast; use
-    `circulartarget=chr1` on the fixture or a chrMT reference.
+    drops mapped reads with filtering). Real 1.93.5 `CircularGenerator.java`
+    matches `-s` via `String.contains` against sequence names (substring, not
+    exact ID): target `chr1` matches `chr10`/`chr11`, and all matching
+    records are elongated and written to the marker in FASTA order. The rule
+    keeps that upstream behavior (does not fail on multi-match); choose a
+    target string that is unique if only one contig must be circularized.
+    Real 1.93.5 exits 0 on a missing target by writing an unmodified FASTA
+    copy + 0-byte marker, so the rule fails fast unless the marker is
+    non-empty AND the FASTA differs from the reference. `circularmapper` runs
+    in a per-sample `mktemp -d` scratch with an `EXIT` trap (no shared
+    `tmp.out`/`tmp_realigned.bam` race). Fixture has `chr1`/`chr2`, no
+    `chrMT`: default `chrMT` fails fast; use `circulartarget=chr1` on the
+    fixture (unique) or a chrMT reference.
   - Genotyping branch paths and wiring fixed and executed with stubs:
     `vcf2genome` copies/decompresses the VCF in `results/consensus_sequence/`
     (shared UG VCF untouched), `multivcfanalyzer` decompresses copies in its
     own workdir before running, and `genotyping_angsd` writes the declared
-    `results/genotyping/{sample}.angsd.arg` using a per-sample filelist in a
-    trap-cleaned `mktemp -d` scratch (no undeclared filelist in `results/`).
+    `results/genotyping/{sample}.angsd.arg` + `{sample}.angsd.glf.gz` using a
+    per-sample filelist in a trap-cleaned `mktemp -d` scratch (no undeclared
+    filelist in `results/`).
     UG + MultiVCFAnalyzer routes through
     `picard_addorreplacereadgroups` → `{sample}_rg.bam` via
     `genotyping_ug_rg`; `genotyping_freebayes` and
@@ -493,7 +500,7 @@ wiring, env pins, config guards), a 44-case engine dry-run plan matrix
 (every gated branch/config combination must be reachable with no
 `unreachable` rules), and executed runs against the real oxo-flow engine in
 a temporary workdir with deterministic boundary stubs
-(`test/stub_tools.py`) — 813 assertions covering all four mappers with and
+(`test/stub_tools.py`) — 820 assertions covering all four mappers with and
 without AdapterRemoval (collapsed/paired mapping_reads contracts), the 2x2
 skip matrix, the full AdapterRemoval flag matrix (8 combinations), stale-file
 precedence and mode toggles, BAM pass-through/convert, lanemerge, fastp,
@@ -501,7 +508,7 @@ dedup/preseq modes, pileupCaller method/transitions, filters, post-AR
 collapsed/paired wiring into mapping and FastQC, unzip reference, genotyping
 branch paths (`genotyping_ug`/`genotyping_ug_rg`/`hc`/`freebayes`/`angsd`,
 `vcf2genome`, `multivcfanalyzer`, `bcftools_stats`, RG replacement),
-per-sample ANGSD filelists and multi-sample parallel execution,
+per-sample ANGSD filelists, declared `.arg` + `.glf.gz` outputs and multi-sample parallel execution,
 reference-dependency tests under BAM pass-through, pileupcaller BAM-only
 positional contract + 3-file real output contract + stub-level
 negative/positive mpileup argument checks, quickcheck fail-closed
@@ -511,7 +518,8 @@ failure injection, rerun recovery and numeric/content/gzip validation
 checks. The stub pigz/fastp/bgzip and AdapterRemoval parts write real gzip
 streams and tests assert valid gzip content; circulargenerator's stub
 mirrors the real 1.93.5 missing-target behavior (exit 0 + unmodified FASTA
-+ empty marker; exact FASTA header matching), realignsamfile's stub derives
++ empty marker) and substring matching (`chr1` matches `chr10`; multi-match
+elongates/lists all matches in order), realignsamfile's stub derives
 `<ref>_<ext>_elongated` from `-r` and fails when absent, and the samtools
 mpileup stub rejects reference.fa/.fai positionals, so contract regressions
 are caught. Multi-sample `-j 2` tests cover circularmapper scratch
@@ -539,12 +547,14 @@ fixtures; no env installs):**
 | `mapper=bowtie2` (`samtools_flagstat` target) | 8/8 succeeded including `make_bt2_index`, `mapping_reads` and RG-tagged `bowtie2` |
 | `mapper=circularmapper` (`circulartarget=chr1`, `samtools_flagstat` target) | 8/8 succeeded with real `circulargenerator`/`bwa`/`realignsamfile`: elongated FASTA `reference_100.fa` (2,705 B), unmodified `reference.fa` copy (2,604 B) + 5-byte marker `reference.fa_100_elongated` (`chr1`) preserved together; BAM header `@SQ SN:chr1 LN:1800` (shortened from elongated 1900, proving RealignSAMFile consumed the marker; no IOException in log); mapped BAM ~73.3 KB (73,244 B / 73,362 B across runs); flagstat 3,585/3,635 mapped (98.62%) |
 | `mapper=circularmapper` default `chrMT` (`circulargenerator` target) | **exit 1** on the fixture with explicit "did not elongate target 'chrMT' (empty/missing changed-sequence marker ...)" error; real tool writes unmodified FASTA+0-byte marker, now caught |
+| real circulargenerator 1.93.5 substring/multi-match probe | 300-bp `>chr10 synthetic` reference with `-s chr1`: exit 0, marker `chr10` (6 B), elongated FASTA changed (423 B); 3-record `chr10`/`chr1`/`chr11` reference with `-s chr1`: exit 0, marker lines `chr10`, `chr1`, `chr11` (17 B), all three sequences elongated 300 → 400 bp. Confirms `String.contains` substring semantics and all-match elongation |
+| `run_genotyping=true genotyping_tool=angsd` (`genotyping_angsd_cohort_S1` target) | 9/9 succeeded with real ANGSD 0.935, writing both declared outputs `S1.angsd.arg` (6,506 B) and `S1.angsd.glf.gz` (23,461 B); direct `-GL 1 -doGlF 4` probe likewise wrote both (6,452 B / 23,461 B) |
 | `run_genotyping=true genotyping_tool=pileupcaller` (`genotyping_pileupcaller` target) | 9/9 succeeded with real samtools 1.12 + pileupCaller 1.5.2 on a synthetic BED/SNP fixture: real `samtools mpileup` logged `[mpileup] 1 samples in 1 input files` (only the BAM positional; reference passed via `-f`), real pileupCaller logged `S1 1 1 8.0 8.0 8.0` and wrote the 3 declared outputs `pileupcaller.double.snp` (20 B), `.geno` (2 B), `.ind` (13 B). Direct contract probe: BAM-only positional exit 0 (50 lines); reference.fa/.fai as positionals exit 1 (`reference.fa.fai: Exec format error`) |
 | `run_post_ar_trimming=true` (`samtools_flagstat` target) | 9/9 succeeded: real fastp post-AR trim → `mapping_reads_postar` → `bwa_aln` → flagstat |
 | `skip_adapterremoval=true` (`samtools_flagstat` target) | 7/7 succeeded via `mapping_reads_prear` + paired `bwa_aln` branch |
 | `skip_deduplication=true` (`damageprofiler` target) | 9/9 succeeded via `mapping_reads_ar` + `dedup_passthrough` + downstream damageprofiler |
 | `adapter_removal` stage alone | 3/3 succeeded with real AdapterRemoval (4.0s) |
-| `test/run.sh` + `test/test_branches.py` | PASS on engine 0.36.1+b6702d36: 813 executed/stub assertions, 0 failed; 44 plan-matrix cases |
+| `test/run.sh` + `test/test_branches.py` | PASS on engine 0.36.1+b6702d36: 820 executed/stub assertions, 0 failed; 44 plan-matrix cases |
 | `validate` / `lint` | 74 rules, 0 errors (lint warnings only: intentional mutually exclusive shared-output writers) |
 
 Historical container-based run table (kept for provenance):

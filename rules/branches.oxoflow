@@ -218,10 +218,15 @@ time_limit = "24h"
 #        marker <input>_<ext>_elongated; only the FASTA is indexed and
 #        aligned, but both reference.fa and the marker are kept beside
 #        each other because RealignSAMFile derives its changed-sequence
-#        list from <reference passed to -r>_<ext>_elongated. On a missing
-#        target the real tool exits 0 with an unmodified FASTA copy and an
-#        empty marker, so the rule fails fast unless the marker is
-#        non-empty and the FASTA actually changed.
+#        list from <reference passed to -r>_<ext>_elongated. Real 1.93.5
+#        matches -s with String.contains against sequence names (substring,
+#        NOT exact ID): target chr1 also matches chr10/chr11, and every
+#        matching sequence is elongated and listed in the marker (file
+#        order). The rule preserves that upstream multi-match behavior
+#        (documented; choose a unique target if only one contig should
+#        elongate). On a missing target the real tool exits 0 with
+#        an unmodified FASTA copy and an empty marker, so the rule fails
+#        fast unless the marker is non-empty and the FASTA actually changed.
 # ------------------------------------------------------------------
 [[rules]]
 name = "circulargenerator"
@@ -253,12 +258,15 @@ circulargenerator -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e "$EXT" -i referen
 # absent. The marker is written iff the target was actually elongated; keep
 # both reference.fa and MARKER beside each other because RealignSAMFile
 # derives its changed-sequence list from <reference passed to -r>_<ext>_elongated.
+# NOTE real CircularGenerator.java matches -s with String.contains: target
+# chr1 also matches chr10/chr11, and all matches are elongated and listed in
+# the marker. The rule preserves that upstream multi-match behavior.
 TARGET_OK=1
 if [ ! -s "$ELONG" ] || [ ! -s "$MARKER" ] || cmp -s reference.fa "$ELONG"; then
   TARGET_OK=0
 fi
 if [ "$TARGET_OK" -ne 1 ]; then
-  echo "[oxo-flow-eager] error: circulargenerator did not elongate target '{config.circulartarget}' (empty/missing changed-sequence marker '$MARKER' or reference/elongated FASTA identical; the target contig is absent or not matched)." >&2
+  echo "[oxo-flow-eager] error: circulargenerator did not elongate target '{config.circulartarget}' (empty/missing changed-sequence marker '$MARKER' or reference/elongated FASTA identical; no sequence name contains the target as a substring)." >&2
   exit 1
 fi
 bwa index "$ELONG"
@@ -824,7 +832,10 @@ name = "genotyping_angsd"
 description = "ANGSD genotyping likelihoods (upstream genotyping_angsd)"
 when = "config.run_genotyping && config.genotyping_tool == 'angsd'"
 input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
-output = ["results/genotyping/{sample}.angsd.arg"]
+output = [
+    "results/genotyping/{sample}.angsd.arg",
+    "results/genotyping/{sample}.angsd.glf.gz",
+]
 shell = '''
 set -euo pipefail
 if [ "{config.genotyping_source}" != "raw" ]; then

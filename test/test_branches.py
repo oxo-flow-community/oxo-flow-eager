@@ -606,24 +606,73 @@ def mapper_matrix(sb):
        and (cg_dir / "reference.fa_100_elongated").stat().st_size == 0,
        "stub circulargenerator missing target must write empty changed-sequence marker")
 
-    # Exact FASTA header matching: chr1 must not match chr10.
+    # Real CircularGenerator.java matches -s with String.contains (substring,
+    # not exact ID): chr1 matches chr10, and all matching sequences are
+    # elongated and listed in the marker.
+    clean_env = sb.env(None, {"STUB_FAIL": "", "STUB_FAIL_ARGS": ""})
     cg10 = sb.path("stub-cg-chr10")
     cg10.mkdir(parents=True, exist_ok=True)
-    (cg10 / "reference.fa").write_text(">chr10 synthetic\nACGTACGTACGT\n")
+    chr10_seq = "ACGT" * 75
+    (cg10 / "reference.fa").write_text(">chr10 synthetic\n" + chr10_seq + "\n")
     r10 = subprocess.run(
         [str(sb.stubbin / "circulargenerator"), "-e", "100", "-i", "reference.fa", "-s", "chr1"],
-        cwd=cg10, env=sb.env(None), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cwd=cg10, env=clean_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         universal_newlines=True)
+    cg10_out = cg10 / "reference_100.fa"
+    cg10_marker = cg10 / "reference.fa_100_elongated"
     ok(r10.returncode == 0
-       and (cg10 / "reference_100.fa").read_bytes() == (cg10 / "reference.fa").read_bytes()
-       and (cg10 / "reference.fa_100_elongated").stat().st_size == 0,
-       "stub circulargenerator must not substring-match chr1 against chr10")
+       and cg10_marker.exists()
+       and cg10_marker.read_text().splitlines() == ["chr10"]
+       and cg10_out.exists() and cg10_out.read_bytes() != (cg10 / "reference.fa").read_bytes()
+       and len(cg10_out.read_text().splitlines()[1]) == 400,
+       f"stub circulargenerator must mirror substring matching chr1 -> chr10 (rc={r10.returncode}, marker={cg10_marker.read_text() if cg10_marker.exists() else 'missing'})")
+
+    # Ambiguous substring target: all matching sequences are elongated and
+    # listed in file order (real tool does not reject multi-match).
+    cg_multi = sb.path("stub-cg-multi")
+    cg_multi.mkdir(parents=True, exist_ok=True)
+    (cg_multi / "reference.fa").write_text(
+        ">chr10 first\n" + "A" * 300 + "\n"
+        + ">chr1 exact\n" + "C" * 300 + "\n"
+        + ">chr11 third\n" + "G" * 300 + "\n")
+    rmulti = subprocess.run(
+        [str(sb.stubbin / "circulargenerator"), "-e", "100", "-i", "reference.fa", "-s", "chr1"],
+        cwd=cg_multi, env=clean_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True)
+    multi_out = cg_multi / "reference_100.fa"
+    multi_marker = cg_multi / "reference.fa_100_elongated"
+    ok(rmulti.returncode == 0
+       and multi_marker.exists()
+       and multi_marker.read_text().splitlines() == ["chr10", "chr1", "chr11"],
+       f"stub circulargenerator multi-match marker must list all matches in order (rc={rmulti.returncode})")
+    mtxt = multi_out.read_text() if multi_out.exists() else ""
+    mlens = [len(line) for line in mtxt.splitlines() if line and not line.startswith(">")]
+    ok(all(h in mtxt for h in (">chr10 first", ">chr1 exact", ">chr11 third"))
+       and mlens == [400, 400, 400],
+       f"stub circulargenerator multi-match must elongate all matching records: lens={mlens}")
 
     sb.clean()
     res, _ = sb.run("mapper=circularmapper", target="circulargenerator",
                     expect=1, label="circulargenerator missing target fail-fast")
     ok("did not elongate target" in res.stdout and "changed-sequence marker" in res.stdout,
        "circulargenerator must fail fast when marker is empty/FASTA unchanged")
+
+    # Workflow preserves real upstream substring matching for an ambiguous
+    # multi-match target: all substring matches are elongated and listed.
+    custom_ref = sb.wd / "custom_circular_multi.fa"
+    custom_ref.write_text(
+        ">chr10 first\n" + "A" * 300 + "\n"
+        + ">chr1 exact\n" + "C" * 300 + "\n"
+        + ">chr11 third\n" + "G" * 300 + "\n")
+    sb.clean()
+    res, _ = sb.run("mapper=circularmapper", "circulartarget=chr1",
+                    "fasta=custom_circular_multi.fa",
+                    target="circulargenerator",
+                    label="circulargenerator substring multi-match")
+    cmarker = sb.path("results/reference_genome/circularmapper_index/reference.fa_100_elongated")
+    ok(cmarker.exists()
+       and cmarker.read_text().splitlines() == ["chr10", "chr1", "chr11"],
+       "workflow circulargenerator marker must list all substring matches in FASTA order")
 
     # Multi-sample concurrency: per-sample scratch and marker contract.
     sb.clean()
@@ -1359,6 +1408,9 @@ def genotyping_branches_executed(sb):
            "angsd declared output results/genotyping/S1.angsd.arg missing/wrong")
         ok(not sb.path("results/genotyping/angsd/S1.angsd.arg").exists(),
            "angsd output must not land in results/genotyping/angsd/")
+        glf = sb.path("results/genotyping/S1.angsd.glf.gz")
+        ok(glf.exists() and "ANGSD_GLF|S1.angsd" in read_text_any(glf),
+           "angsd declared output results/genotyping/S1.angsd.glf.gz missing/wrong")
         ok(not sb.path("results/genotyping/S1.bam.filelist").exists()
            and not sb.path("results/genotyping/bam.filelist").exists(),
            "angsd must not leave an undeclared/shared filelist in results/genotyping")
@@ -1379,6 +1431,9 @@ def genotyping_branches_executed(sb):
             ok(arg.exists() and f"eager-angsd-{s}." in atxt
                and f"{s}.bam.filelist" in atxt and f"{s}_rmdup.bam" in atxt,
                f"angsd multisample {s}: arg missing/wrong")
+            glf = sb.path(f"results/genotyping/{s}.angsd.glf.gz")
+            ok(glf.exists() and f"ANGSD_GLF|{s}.angsd" in read_text_any(glf),
+               f"angsd multisample {s}: glf output missing/wrong")
         ok(not list(sb.path("results/genotyping").glob("*.bam.filelist"))
            and not sb.path("results/genotyping/bam.filelist").exists(),
            "angsd multisample must not leave undeclared/shared filelists")
