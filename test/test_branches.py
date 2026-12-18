@@ -33,7 +33,8 @@ STUB_NAMES = [
     "bowtie2", "circulargenerator", "realignsamfile", "AdapterRemoval",
     "AdapterRemovalFixPrefix", "pigz", "fastp", "preseq", "dedup",
     "damageprofiler", "qualimap", "multiqc", "extract_map_reads.py",
-    "pileupCaller", "eigenstrat_snp_coverage",
+    "pileupCaller", "eigenstrat_snp_coverage", "bgzip", "gatk3", "gatk",
+    "freebayes", "angsd", "vcf2genome", "multivcfanalyzer", "bcftools",
 ]
 
 FAILURES = []
@@ -68,8 +69,18 @@ def gz_first_line(path):
         return fh.readline().strip()
 
 
+def read_text_any(path):
+    data = Path(path).read_bytes()
+    if str(path).endswith(".gz"):
+        if not data:
+            return ""
+        # Strict: .gz outputs from the stubs must be real gzip streams.
+        return gzip.decompress(data).decode("utf-8", "replace")
+    return data.decode("utf-8", "replace")
+
+
 def read_lines(path):
-    return Path(path).read_text(encoding="utf-8").splitlines()
+    return read_text_any(path).splitlines()
 
 
 class Sandbox:
@@ -181,6 +192,7 @@ def static_checks():
             ok("set -euo pipefail" in shell_m.group(1),
                f"rule {name_m.group(1) if name_m else '?'} shell lacks set -euo pipefail")
     ok(shells >= 60, f"expected >=60 rule shells, parsed {shells}")
+    ok("rm -rf {" not in text, "unquoted rm -rf path placeholder found")
 
     main = (REPO / "main.oxoflow").read_text(encoding="utf-8")
     cfg = re.search(r"\[config\]\n(.*?)\n\[defaults\]", main, re.S).group(1)
@@ -216,45 +228,52 @@ def plan_matrix(sb):
     print("== plan matrix (engine dry-run) ==")
     cases = [
         ("default", [], ["input_reads_raw", "pre_ar_reads_input", "fastqc",
-                         "adapter_removal", "fastqc_after_clipping", "bwa_aln",
-                         "samtools_flagstat", "markduplicates", "preseq",
+                         "adapter_removal", "mapping_reads_ar", "fastqc_after_clipping",
+                         "bwa_aln", "samtools_flagstat", "markduplicates", "preseq",
                          "damageprofiler", "qualimap", "multiqc"],
-         ["input_reads_raw", "bwa_aln_noar", "bwamem", "bowtie2", "circularmapper",
+         ["bwa_aln_noar", "bwamem", "bowtie2", "circularmapper",
           "fastp", "dedup_passthrough", "input_reads_lanemerge", "input_reads_convert",
-          "indexinputbam"]),
+          "indexinputbam", "mapping_reads_prear", "mapping_reads_postar",
+          "mapping_reads_postar_noar"]),
         ("mapper=bwamem", ["mapper=bwamem"],
-         ["bwamem", "adapter_removal", "samtools_flagstat", "markduplicates",
-          "preseq", "damageprofiler", "qualimap"],
+         ["bwamem", "adapter_removal", "mapping_reads_ar", "samtools_flagstat",
+          "markduplicates", "preseq", "damageprofiler", "qualimap"],
          ["bwa_aln", "bwa_aln_noar", "bwamem_noar"]),
         ("mapper=bowtie2", ["mapper=bowtie2"],
-         ["make_bt2_index", "bowtie2", "adapter_removal", "samtools_flagstat",
-          "markduplicates", "preseq", "damageprofiler", "qualimap"],
+         ["make_bt2_index", "bowtie2", "adapter_removal", "mapping_reads_ar",
+          "samtools_flagstat", "markduplicates", "preseq", "damageprofiler", "qualimap"],
          ["bwa_aln", "bowtie2_noar"]),
         ("mapper=circularmapper", ["mapper=circularmapper"],
-         ["circulargenerator", "circularmapper", "adapter_removal",
+         ["circulargenerator", "circularmapper", "adapter_removal", "mapping_reads_ar",
           "samtools_flagstat", "markduplicates", "preseq", "damageprofiler", "qualimap"],
          ["bwa_aln", "circularmapper_noar"]),
         ("skip_adapterremoval", ["skip_adapterremoval=true"],
-         ["pre_ar_reads_input", "bwa_aln_noar", "samtools_flagstat", "markduplicates",
-          "preseq", "damageprofiler", "qualimap"],
-         ["adapter_removal", "fastqc_after_clipping", "bwa_aln"]),
+         ["pre_ar_reads_input", "mapping_reads_prear", "bwa_aln", "samtools_flagstat",
+          "markduplicates", "preseq", "damageprofiler", "qualimap"],
+         ["adapter_removal", "fastqc_after_clipping", "bwa_aln_noar",
+          "mapping_reads_ar"]),
         ("skip_deduplication", ["skip_deduplication=true"],
-         ["dedup_passthrough", "samtools_flagstat", "preseq", "damageprofiler", "qualimap"],
+         ["mapping_reads_ar", "dedup_passthrough", "samtools_flagstat", "preseq",
+          "damageprofiler", "qualimap"],
          ["markduplicates", "dedup"]),
         ("skip_both", ["skip_adapterremoval=true", "skip_deduplication=true"],
-         ["bwa_aln_noar", "dedup_passthrough", "damageprofiler", "qualimap", "preseq"],
-         ["adapter_removal", "markduplicates", "bwa_aln"]),
+         ["mapping_reads_prear", "bwa_aln", "dedup_passthrough", "damageprofiler",
+          "qualimap", "preseq"],
+         ["adapter_removal", "markduplicates", "bwa_aln_noar"]),
         ("bwamem+skip_ar", ["mapper=bwamem", "skip_adapterremoval=true"],
-         ["bwamem_noar", "samtools_flagstat", "markduplicates", "damageprofiler"],
-         ["bwamem", "adapter_removal"]),
+         ["mapping_reads_prear", "bwamem", "samtools_flagstat", "markduplicates",
+          "damageprofiler"],
+         ["bwamem_noar", "adapter_removal"]),
         ("bowtie2+skip_ar", ["mapper=bowtie2", "skip_adapterremoval=true"],
-         ["make_bt2_index", "bowtie2_noar", "markduplicates", "damageprofiler"],
-         ["bowtie2", "adapter_removal"]),
+         ["make_bt2_index", "mapping_reads_prear", "bowtie2", "markduplicates",
+          "damageprofiler"],
+         ["bowtie2_noar", "adapter_removal"]),
         ("circularmapper+skip_ar", ["mapper=circularmapper", "skip_adapterremoval=true"],
-         ["circulargenerator", "circularmapper_noar", "markduplicates", "damageprofiler"],
-         ["circularmapper", "adapter_removal"]),
+         ["circulargenerator", "mapping_reads_prear", "circularmapper",
+          "markduplicates", "damageprofiler"],
+         ["circularmapper_noar", "adapter_removal"]),
         ("fastp", ["complexity_filter_poly_g=true", "colour_chemistry=2"],
-         ["fastp", "pre_ar_reads_fastp", "adapter_removal", "bwa_aln"],
+         ["fastp", "pre_ar_reads_fastp", "adapter_removal", "mapping_reads_ar", "bwa_aln"],
          ["pre_ar_reads_input"]),
         ("lanemerge", ["run_lanemerge=true"],
          ["lanemerge", "lanemerge_r2", "input_reads_lanemerge", "adapter_removal"],
@@ -289,9 +308,12 @@ def plan_matrix(sb):
         ("hostremoval+bwamem", ["hostremoval_input_fastq=true", "mapper=bwamem"],
          ["bwamem", "hostremoval_input_fastq"], []),
         ("post_ar", ["run_post_ar_trimming=true"],
-         ["post_ar_fastq_trimming"], ["post_ar_fastq_trimming_noar"]),
+         ["post_ar_fastq_trimming", "mapping_reads_postar", "fastqc_after_clipping",
+          "bwa_aln"],
+         ["post_ar_fastq_trimming_noar", "mapping_reads_ar"]),
         ("post_ar+skip_ar", ["run_post_ar_trimming=true", "skip_adapterremoval=true"],
-         ["post_ar_fastq_trimming_noar"], ["post_ar_fastq_trimming"]),
+         ["post_ar_fastq_trimming_noar", "mapping_reads_postar_noar", "bwa_aln"],
+         ["post_ar_fastq_trimming", "mapping_reads_prear", "fastqc_after_clipping"]),
         ("pileupcaller", ["run_genotyping=true", "genotyping_tool=pileupcaller"],
          ["genotyping_pileupcaller", "eigenstrat_snp_coverage"], []),
         ("pileupcaller+skip_dedup",
@@ -368,10 +390,21 @@ def default_chain(sb):
        "read_input R1 must be byte-identical to the raw fixture")
     ok(sb.path("results/pre_ar_reads/S1_R1.fastq.gz").read_bytes() == raw1.read_bytes(),
        "pre_ar_reads R1 must be byte-identical to read_input when fastp is off")
+    ok(sb.path("results/mapping_reads/S1_R1.fastq.gz").read_bytes()
+       == sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz").read_bytes(),
+       "mapping_reads R1 must copy the AdapterRemoval combined read")
+    ok(sb.path("results/mapping_reads/S1_R2.fastq.gz").stat().st_size == 0,
+       "collapsed mapping_reads R2 placeholder must be empty")
     ar = calls_of(calls, "AdapterRemoval")
     ok(len(ar) == 1 and "results/pre_ar_reads/S1_R1.fastq.gz" in " ".join(ar[0]["args"]),
        f"AdapterRemoval must consume pre_ar_reads, got {flattened(ar)}")
-    combined = read_lines(sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"))
+    combined_path = sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz")
+    try:
+        gzip.decompress(combined_path.read_bytes())
+        ok(True, "AdapterRemoval combined output must be valid gzip")
+    except Exception as exc:
+        ok(False, f"AdapterRemoval combined output is not valid gzip: {exc}")
+    combined = read_lines(combined_path)
     expected_parts = ["collapsed.gz", "collapsed.truncated.gz", "singleton.truncated.gz",
                       "pair1.truncated.gz", "pair2.truncated.gz"]
     ok([l.split("|", 1)[0] for l in combined] == expected_parts,
@@ -405,6 +438,9 @@ def default_chain(sb):
     ok(dp.exists(), "damageprofiler output missing")
     ok(sb.path("results/qualimap/S1_rmdup_bamqc/qualimapReport.html").exists(),
        "qualimap report missing")
+    ok(sb.path("results/fastqc/after_clipping/zips/S1_R1_L0.pe.combined_fastqc.zip").exists()
+       and sb.path("results/fastqc/after_clipping/S1_R1_L0.pe.combined_fastqc.html").exists(),
+       "fastqc_after_clipping outputs missing")
     ok(sb.path("results/multiqc/multiqc_report.html").exists(), "multiqc report missing")
     ok(sb.path("results/multiqc/multiqc_data").is_dir()
        and sb.path("results/multiqc/multiqc_plots").is_dir(), "multiqc dirs missing")
@@ -416,7 +452,10 @@ def mapper_matrix(sb):
     print("== executed mapper matrix (bwaaln, bwamem, bowtie2, circularmapper) ==")
     for mapper in ("bwaaln", "bwamem", "bowtie2", "circularmapper"):
         sb.clean()
-        res, calls = sb.run(f"mapper={mapper}", label=f"mapper={mapper}")
+        overrides = [f"mapper={mapper}"]
+        if mapper == "circularmapper":
+            overrides.append("circulartarget=chr1")  # fixture has chr1/chr2, no chrMT
+        res, calls = sb.run(*overrides, label=f"mapper={mapper}")
         if res.returncode != 0:
             continue
         mapped = sb.path("results/mapping/bwa/S1_PE.mapped.bam")
@@ -425,20 +464,24 @@ def mapper_matrix(sb):
         if not mapped.exists():
             continue
         content = read_lines(mapped)[0]
+        ok(sb.path("results/mapping_reads/S1_R1.fastq.gz").exists(),
+           f"{mapper}: mapping_reads R1 missing")
         if mapper == "bwaaln":
             ok(content.startswith("SAMSE|"), f"{mapper}: expected SAMSE mapped content, got {content}")
             ok(not calls_of(calls, "bowtie2") and
-               any(c["args"][0] == "aln" for c in calls_of(calls, "bwa")),
-               "bwaaln mapper calls wrong")
+               any(c["args"][0] == "aln" and "results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"])
+                   for c in calls_of(calls, "bwa")),
+               "bwaaln mapper must consume mapping_reads R1")
         elif mapper == "bwamem":
             mems = [c for c in calls_of(calls, "bwa") if c["args"][0] == "mem"]
             ok(len(mems) == 1, f"bwamem: expected one bwa mem call, got {len(mems)}")
             joined = " ".join(mems[0]["args"]) if mems else ""
-            ok("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz" in joined,
-               f"bwamem: must map AdapterRemoval output, got {joined}")
-            ok("test/fixtures/raw" not in joined, "bwamem: must not map raw fixture directly")
+            ok("results/mapping_reads/S1_R1.fastq.gz" in joined,
+               f"bwamem: must map mapping_reads R1, got {joined}")
+            ok("results/mapping_reads/S1_R2.fastq.gz" not in joined,
+               f"bwamem collapsed branch must not pass R2: {joined}")
             ok("test/fixtures/raw" not in joined and "results/pre_ar_reads" not in joined,
-               "bwamem collapsed branch should use AdapterRemoval combined input")
+               "bwamem collapsed branch should use staged mapping reads")
             ok("-R @RG" in joined and "SM:S1" in joined and "LB:S1" in joined,
                f"bwamem: RG string missing: {joined}")
             ok(content.startswith("MEM|"), f"bwamem: mapped content {content}")
@@ -452,23 +495,32 @@ def mapper_matrix(sb):
             ok("-1" not in args and "-2" not in args, "bowtie2 collapsed branch must not pass -1/-2")
             ok("--rg-id" in args and any(a.startswith("SM:S1") for a in args),
                f"bowtie2: read group metadata missing, args={args}")
-            ok("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz" in " ".join(args),
-               "bowtie2: must map AdapterRemoval output")
+            ok("results/mapping_reads/S1_R1.fastq.gz" in " ".join(args)
+               and "results/mapping_reads/S1_R2.fastq.gz" not in " ".join(args),
+               "bowtie2: collapsed branch must map mapping_reads R1 only")
             ok(content.startswith("BT2_ALIGN|"), f"bowtie2 mapped content {content}")
             ok(sb.path("results/mapping/bt2/S1_bt2.log").exists(), "bowtie2 log missing")
         elif mapper == "circularmapper":
             cg = calls_of(calls, "circulargenerator")
             ok(len(cg) == 1, "circulargenerator not called")
-            ok(any(c["args"][0] == "index" and "_elongated" in " ".join(c["args"])
-                   for c in calls_of(calls, "bwa")), "bwa index on elongated reference missing")
+            elong_fa = sb.path("results/reference_genome/circularmapper_index/reference_100.fa")
+            ok(elong_fa.exists() and elong_fa.read_text().startswith(">"),
+               "circulargenerator must produce the elongated FASTA reference_100.fa")
+            ok(any(c["args"][0] == "index" and "reference_100.fa" in " ".join(c["args"])
+                   for c in calls_of(calls, "bwa")), "bwa index on elongated FASTA missing")
             ok(has_call(calls, "realignsamfile", "tmp.out"), "realignsamfile not called")
             mems = [c for c in calls_of(calls, "bwa") if c["args"][0] == "mem"]
             ok(not mems, "circularmapper must not call bwa mem")
             ok(content.startswith("REALIGNED|"), f"circularmapper collapsed mapped content {content}")
-            ok("_elongated" in " ".join(flattened(calls))
-               and any(c["args"][0] == "aln" and "results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz" in " ".join(c["args"])
+            flat = " ".join(flattened(calls))
+            ok("_elongated" not in flat,
+               "circularmapper must never index/align the _elongated marker list")
+            ok("reference_100.fa" in flat
+               and any(c["args"][0] == "aln"
+                       and "results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"])
+                       and "reference_100.fa" in " ".join(c["args"])
                        for c in calls_of(calls, "bwa")),
-               "circularmapper must map AdapterRemoval output against the elongated reference")
+               "circularmapper must map mapping_reads against the elongated FASTA")
         # Downstream contract for every mapper.
         ok(has_call(calls, "samtools", "flagstat", "results/mapping/bwa/S1_PE.mapped.bam"),
            f"{mapper}: flagstat must consume canonical mapped BAM")
@@ -488,18 +540,32 @@ def mapper_matrix(sb):
            f"{mapper}: engine reported unreachable rules")
 
 
+    sb.clean()
+    res, _ = sb.run("mapper=circularmapper", target="circulargenerator",
+                    expect=1, label="circulargenerator missing target fail-fast")
+    ok("circulargenerator wrote no elongated FASTA" in res.stdout,
+       "circulargenerator must fail fast on a missing target contig")
+
+
 def mapper_skipar_matrix(sb):
     print("== executed mapper + skip_adapterremoval matrix ==")
     for mapper in ("bwaaln", "bwamem", "bowtie2", "circularmapper"):
         sb.clean()
-        res, calls = sb.run(f"mapper={mapper}", "skip_adapterremoval=true",
-                            label=f"{mapper}+skip_ar")
+        overrides = [f"mapper={mapper}", "skip_adapterremoval=true"]
+        if mapper == "circularmapper":
+            overrides.append("circulartarget=chr1")
+        res, calls = sb.run(*overrides, label=f"{mapper}+skip_ar")
         if res.returncode != 0:
             continue
         ok(not calls_of(calls, "AdapterRemoval"),
            f"{mapper}+skip_ar: AdapterRemoval must not run")
         ok(not sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz").exists(),
            f"{mapper}+skip_ar: adapter_removal output must not exist")
+        ok(sb.path("results/mapping_reads/S1_R1.fastq.gz").read_bytes()
+           == sb.path("results/pre_ar_reads/S1_R1.fastq.gz").read_bytes()
+           and sb.path("results/mapping_reads/S1_R2.fastq.gz").read_bytes()
+           == sb.path("results/pre_ar_reads/S1_R2.fastq.gz").read_bytes(),
+           f"{mapper}+skip_ar: mapping_reads must copy the pre-AR pair")
         mapped = sb.path("results/mapping/bwa/S1_PE.mapped.bam")
         ok(mapped.exists() and sb.path("results/mapping/bwa/S1_PE.mapped.bam.bai").exists(),
            f"{mapper}+skip_ar: canonical mapped BAM/.bai missing")
@@ -510,33 +576,35 @@ def mapper_skipar_matrix(sb):
             ok(len(alns) == 2, f"bwaaln_noar: expected 2 bwa aln calls, got {len(alns)}")
             ok(any(c["args"][0] == "sampe" for c in calls_of(calls, "bwa")),
                "bwaaln_noar: bwa sampe call missing")
-            ok(any("results/pre_ar_reads/S1_R1.fastq.gz" in " ".join(c["args"]) for c in alns)
-               and any("results/pre_ar_reads/S1_R2.fastq.gz" in " ".join(c["args"]) for c in alns),
-               "bwaaln_noar: must map pre_ar R1 and R2")
+            ok(any("results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"]) for c in alns)
+               and any("results/mapping_reads/S1_R2.fastq.gz" in " ".join(c["args"]) for c in alns),
+               "bwaaln_noar: must map mapping_reads R1 and R2")
             ok(read_lines(mapped)[0].startswith("SAMPE|"), "bwaaln_noar: mapped content wrong")
         elif mapper == "bwamem":
             mems = [c for c in calls_of(calls, "bwa") if c["args"][0] == "mem"]
             joined = " ".join(mems[0]["args"]) if mems else ""
-            ok("results/pre_ar_reads/S1_R1.fastq.gz" in joined
-               and "results/pre_ar_reads/S1_R2.fastq.gz" in joined,
-               f"bwamem_noar: must map R1 and R2, got {joined}")
-            ok("test/fixtures/raw" not in joined, "bwamem_noar: must use pre_ar staged reads")
+            ok("results/mapping_reads/S1_R1.fastq.gz" in joined
+               and "results/mapping_reads/S1_R2.fastq.gz" in joined,
+               f"bwamem_noar: must map mapping_reads R1 and R2, got {joined}")
+            ok("test/fixtures/raw" not in joined and "results/pre_ar_reads" not in joined,
+               "bwamem_noar: must use staged mapping reads")
         elif mapper == "bowtie2":
             bt = calls_of(calls, "bowtie2")
             args = bt[0]["args"] if bt else []
             ok("-1" in args and "-2" in args and "-U" not in args,
                f"bowtie2_noar: paired branch must use -1/-2, args={args}")
-            ok("results/pre_ar_reads/S1_R1.fastq.gz" in " ".join(args)
-               and "results/pre_ar_reads/S1_R2.fastq.gz" in " ".join(args),
-               "bowtie2_noar: wrong inputs")
+            ok("results/mapping_reads/S1_R1.fastq.gz" in " ".join(args)
+               and "results/mapping_reads/S1_R2.fastq.gz" in " ".join(args),
+               "bowtie2_noar: wrong mapping_reads inputs")
         elif mapper == "circularmapper":
             alns = [c for c in calls_of(calls, "bwa") if c["args"][0] == "aln"]
             ok(len(alns) == 2, f"circularmapper_noar: expected 2 bwa aln calls, got {len(alns)}")
             ok(any(c["args"][0] == "sampe" for c in calls_of(calls, "bwa")),
                "circularmapper_noar: bwa sampe missing")
-            ok(any("results/pre_ar_reads/S1_R1.fastq.gz" in " ".join(c["args"]) for c in alns)
-               and any("results/pre_ar_reads/S1_R2.fastq.gz" in " ".join(c["args"]) for c in alns),
-               "circularmapper_noar: must map pre_ar R1 and R2")
+            ok(any("results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"]) for c in alns)
+               and any("results/mapping_reads/S1_R2.fastq.gz" in " ".join(c["args"]) for c in alns)
+               and all("reference_100.fa" in " ".join(c["args"]) for c in alns),
+               "circularmapper_noar: must map mapping_reads R1/R2 against elongated FASTA")
             ok(read_lines(mapped)[0].startswith("REALIGNED|"), "circularmapper_noar: mapped content wrong")
         ok(has_call(calls, "samtools", "flagstat", "results/mapping/bwa/S1_PE.mapped.bam"),
            f"{mapper}+skip_ar: flagstat canonical input missing")
@@ -678,7 +746,7 @@ def ar_flag_matrix(sb):
     res, calls = sb.run(target="adapter_removal_cohort_S1", rerun=True,
                         label="AR recovery rerun")
     if res.returncode == 0:
-        ok("STALE" not in stale_combined.read_text(), "recovered AR output still stale")
+        ok("STALE" not in read_text_any(stale_combined), "recovered AR output still stale")
         ok(read_lines(stale_combined), "recovered AR output empty")
 
     sb.clean()
@@ -709,7 +777,7 @@ def input_precedence_stale(sb):
         ar = calls_of(calls, "AdapterRemoval")
         ok(ar and "results/pre_ar_reads/S1_R1.fastq.gz" in " ".join(ar[0]["args"]),
            "raw run must feed pre_ar_reads to AdapterRemoval despite stale intermediates")
-        combined = sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz").read_text()
+        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"))
         ok("STALE" not in combined and raw1 in combined,
            "stale convert/lanemerge/FastP files leaked into raw adapter removal")
         ok(sb.path("results/read_input/S1_R1.fastq.gz").read_bytes()
@@ -722,7 +790,7 @@ def input_precedence_stale(sb):
                         "input_bam=test/fixtures/bam/S1.bam", label="convert first")
     if res.returncode == 0:
         ok(sb.path("results/convert_bam/S1_R1.fastq.gz").exists(), "convert output missing")
-        ok("FASTQ_CONVERT" in sb.path("results/read_input/S1_R1.fastq.gz").read_text(),
+        ok("FASTQ_CONVERT" in read_text_any(sb.path("results/read_input/S1_R1.fastq.gz")),
            "convert mode read_input must carry converted reads")
     res, calls = sb.run(rerun=True, label="toggle back to raw")
     if res.returncode == 0:
@@ -730,7 +798,7 @@ def input_precedence_stale(sb):
         ok(sb.path("results/read_input/S1_R1.fastq.gz").read_bytes()
            == sb.path("test/fixtures/raw/S1_R1.fastq.gz").read_bytes(),
            "toggling back to raw must overwrite read_input despite old convert outputs")
-        combined = sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz").read_text()
+        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"))
         ok(raw1 in combined and "FASTQ_CONVERT" not in combined,
            "stale converted reads leaked into raw run after toggle")
 
@@ -762,10 +830,10 @@ def input_precedence_stale(sb):
         ar = calls_of(calls, "AdapterRemoval")
         ok(ar and "results/pre_ar_reads/S1_R1.fastq.gz" in " ".join(ar[0]["args"]),
            "AdapterRemoval must consume pre_ar_reads staged from fastp")
-        combined = sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz").read_text()
+        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"))
         ok("FASTP" in combined and "STALE" not in combined,
            "fastp output must reach AdapterRemoval and stale inputs must not leak")
-        ok(sb.path("results/pre_ar_reads/S1_R1.fastq.gz").read_text().startswith("FASTP"),
+        ok(read_text_any(sb.path("results/pre_ar_reads/S1_R1.fastq.gz")).startswith("FASTP"),
            "pre_ar_reads_fastp content wrong")
 
     # run_lanemerge executed: merged bytes = concatenated lanes; staged on.
@@ -810,9 +878,9 @@ def input_precedence_stale(sb):
         ok(bool(calls_of(calls, "fastqc")), "convert mode must run fastqc on read_input")
         ok(bool(calls_of(calls, "AdapterRemoval")), "convert mode must run AdapterRemoval")
         ok(sb.path("results/read_input/S1_R1.fastq.gz").exists()
-           and "FASTQ_CONVERT" in sb.path("results/read_input/S1_R1.fastq.gz").read_text(),
+           and "FASTQ_CONVERT" in read_text_any(sb.path("results/read_input/S1_R1.fastq.gz")),
            "read_input must be staged from convert_bam")
-        combined = sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz").read_text()
+        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"))
         ok("FASTQ_CONVERT" in combined, "converted reads must reach AdapterRemoval")
         ar = calls_of(calls, "AdapterRemoval")
         ok(ar and "test/fixtures/raw" not in " ".join(ar[0]["args"]),
@@ -892,6 +960,32 @@ def guards_and_filter(sb):
     res, _ = sb.run("single_end=true", expect=1, label="single_end guard")
     ok("single_end=true is not supported" in res.stdout,
        "single_end guard must fail fast")
+
+    for route, ov in (
+        ("bam pass-through", ["bam_input=true", "input_bam=test/fixtures/bam/S1.bam"]),
+        ("bam convert", ["bam_input=true", "run_convertinputbam=true",
+                         "input_bam=test/fixtures/bam/S1.bam"]),
+    ):
+        sb.clean()
+        res, _ = sb.run("single_end=true", *ov, expect=1,
+                        label=f"single_end guard {route}")
+        ok("single_end=true is not supported" in res.stdout,
+           f"single_end guard missing on {route} route")
+
+    sb.clean()
+    res, calls = sb.run("large_ref=true", label="large_ref indexing")
+    if res.returncode == 0:
+        idx = [c for c in calls_of(calls, "samtools")
+               if c["args"] and c["args"][0] == "index"]
+        ok(any("-c" in c["args"] and "S1_PE.mapped.bam" in " ".join(c["args"])
+               for c in idx),
+           f"large_ref=true must pass samtools index -c for mapped BAM: {flattened(idx)}")
+        ok(any("-c" in c["args"] and "S1_rmdup.bam" in " ".join(c["args"])
+               for c in idx),
+           f"large_ref=true must pass samtools index -c for rmdup BAM: {flattened(idx)}")
+        ok(sb.path("results/mapping/bwa/S1_PE.mapped.bam.bai").exists()
+           and sb.path("results/deduplication/S1/S1_rmdup.bam.bai").exists(),
+           "large_ref indexed .bai outputs missing")
 
     sb.clean()
     res, calls = sb.run("run_bam_filtering=true", "bam_unmapped_type=fastq",
@@ -1055,6 +1149,91 @@ def hostremoval_and_failure(sb):
 
 
 
+def genotyping_branches_executed(sb):
+    print("== executed genotyping branch paths (UG/MultiVCF/VCF2Genome/ANGSD/HC/FreeBayes/BCFtools) ==")
+    sb.clean()
+    res, calls = sb.run("run_genotyping=true", "genotyping_tool=ug",
+                        "run_multivcfanalyzer=true", "run_vcf2genome=true",
+                        "run_bcftools_stats=true",
+                        "bcftools_stats_source=unifiedgenotyper",
+                        samples="first:2",
+                        label="ug+multivcf+vcf2genome+bcftools")
+    if res.returncode == 0:
+        for s in ("S1", "S2"):
+            vcf = sb.path(f"results/genotyping/{s}.unifiedgenotyper.vcf.gz")
+            ok(vcf.exists() and read_text_any(vcf).startswith("VCF|UG"),
+               f"UG VCF {s} missing or wrong: {vcf}")
+            ok(sb.path(f"results/genotyping/{s}_rg.bam").exists(),
+               f"AddOrReplaceReadGroups BAM {s} missing")
+            cons = sb.path(f"results/consensus_sequence/{s}.fasta.gz")
+            refmod = sb.path(f"results/consensus_sequence/{s}.fasta_refmod.fasta.gz")
+            unc = sb.path(f"results/consensus_sequence/{s}.fasta_uncertainty.fasta.gz")
+            ok(cons.exists() and "CONSENSUS|VCF|UG" in read_text_any(cons),
+               f"vcf2genome consensus {s} missing/wrong")
+            ok(refmod.exists() and "REFMOD|VCF|UG" in read_text_any(refmod),
+               f"vcf2genome refMod {s} missing/wrong")
+            ok(unc.exists() and "UNCERTAIN|VCF|UG" in read_text_any(unc),
+               f"vcf2genome uncertainty {s} missing/wrong")
+            stats = sb.path(f"results/bcftools/stats/{s}.vcf.stats")
+            ok(stats.exists() and stats.read_text().startswith("BCFTOOLS|"),
+               f"bcftools stats {s} missing/wrong")
+        mv = calls_of(calls, "multivcfanalyzer")
+        ok(len(mv) == 1 and mv[0]["cwd"].endswith("results/multivcfanalyzer"),
+           f"multivcfanalyzer must run in results/multivcfanalyzer: {mv}")
+        mtab = sb.path("results/multivcfanalyzer/snpTable.tsv.gz")
+        ok(mtab.exists(), "multivcfanalyzer snpTable.tsv.gz missing")
+        if mtab.exists():
+            txt = read_text_any(mtab)
+            ok("S1.unifiedgenotyper.vcf=VCF|UG" in txt
+               and "S2.unifiedgenotyper.vcf=VCF|UG" in txt,
+               "multivcfanalyzer must consume both decompressed VCFs in its workdir")
+        ok(not list(sb.path("results/multivcfanalyzer").glob("*.vcf")),
+           "multivcfanalyzer temp *.vcf copies must be cleaned")
+        v2g = calls_of(calls, "vcf2genome")
+        ok(len(v2g) == 2
+           and all(c["cwd"].endswith("results/consensus_sequence") for c in v2g),
+           f"vcf2genome must run per sample in consensus_sequence: {v2g}")
+        pf = [c for c in calls_of(calls, "picard")
+              if "AddOrReplaceReadGroups" in c["args"]]
+        ok(len(pf) == 2, f"picard AddOrReplaceReadGroups call count {len(pf)}")
+
+    # genotyping_angsd output path (declared parent vs workdir)
+    sb.clean()
+    res, calls = sb.run("run_genotyping=true", "genotyping_tool=angsd",
+                        target="genotyping_angsd_cohort_S1", label="angsd branch")
+    if res.returncode == 0:
+        arg = sb.path("results/genotyping/S1.angsd.arg")
+        ok(arg.exists() and "ANGSD_ARG" in arg.read_text(),
+           "angsd declared output results/genotyping/S1.angsd.arg missing")
+        ok(not sb.path("results/genotyping/angsd/S1.angsd.arg").exists(),
+           "angsd output must not land in results/genotyping/angsd/")
+        ak = calls_of(calls, "angsd")
+        ok(len(ak) == 1 and ak[0]["cwd"].endswith("results/genotyping"),
+           f"angsd must run in results/genotyping: {ak}")
+
+    # genotyping_hc output path/content
+    sb.clean()
+    res, calls = sb.run("run_genotyping=true", "genotyping_tool=hc",
+                        target="genotyping_hc_cohort_S1", label="hc branch")
+    if res.returncode == 0:
+        vcf = sb.path("results/genotyping/S1.haplotypecaller.vcf.gz")
+        ok(vcf.exists() and read_text_any(vcf).startswith("VCF|HC"),
+           "genotyping_hc VCF missing/wrong")
+        ok(any("HaplotypeCaller" in c["args"] for c in calls_of(calls, "gatk")),
+           "gatk HaplotypeCaller not invoked")
+        ok(bool(calls_of(calls, "bgzip")), "bgzip not invoked by genotyping_hc")
+
+    # genotyping_freebayes output path/content
+    sb.clean()
+    res, calls = sb.run("run_genotyping=true", "genotyping_tool=freebayes",
+                        target="genotyping_freebayes_cohort_S1", label="freebayes branch")
+    if res.returncode == 0:
+        vcf = sb.path("results/genotyping/S1.freebayes.vcf.gz")
+        ok(vcf.exists() and read_text_any(vcf).startswith("VCF|FREEBAYES"),
+           "genotyping_freebayes VCF missing/wrong")
+        ok(len(calls_of(calls, "freebayes")) == 1, "freebayes call count wrong")
+
+
 def post_ar_and_filter_executed(sb):
     print("== executed post-AR trimming, unzip reference, filter flagstat tests ==")
     # post_ar collapsed branch
@@ -1097,6 +1276,73 @@ def post_ar_and_filter_executed(sb):
            "post_ar noar outputs missing")
         ok(not calls_of(calls, "AdapterRemoval"),
            "post_ar noar: AdapterRemoval must not run")
+
+    # full collapsed post-AR wiring: post_ar -> mapping_reads_postar -> bwa/fastqc
+    sb.clean()
+    res, calls = sb.run("run_post_ar_trimming=true", label="post_ar collapsed wiring")
+    if res.returncode == 0:
+        fp = calls_of(calls, "fastp")
+        ok(len(fp) == 1, f"post_ar collapsed wiring: fastp call count {len(fp)}")
+        pargs = fp[0]["args"] if fp else []
+        ok("--in1" in pargs and "--in2" not in pargs
+           and "results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"
+               in pargs[pargs.index("--in1") + 1],
+           f"post_ar collapsed wiring: wrong fastp input {pargs}")
+        po = sb.path("results/post_ar_fastq_trimmed/S1_L0_R1_postartrimmed.fq.gz")
+        ok(po.exists() and read_text_any(po).startswith("FASTP"),
+           "post_ar collapsed output missing/not gzip FASTP")
+        ok(sb.path("results/mapping_reads/S1_R1.fastq.gz").read_bytes() == po.read_bytes(),
+           "post_ar collapsed output must feed mapping_reads R1")
+        ok(sb.path("results/mapping_reads/S1_R2.fastq.gz").stat().st_size == 0,
+           "post_ar collapsed mapping_reads R2 placeholder must be empty")
+        alns = [c for c in calls_of(calls, "bwa") if c["args"][0] in ("aln", "samse")]
+        ok(any(c["args"][0] == "aln"
+               and "results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"])
+               for c in alns),
+           f"post_ar collapsed mapping must consume mapping_reads: {flattened(alns)}")
+        ok(any(c["args"][0] == "samse" for c in alns),
+           "post_ar collapsed mapping should use collapsed samse branch")
+        fqcs = calls_of(calls, "fastqc")
+        ok(any("results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"])
+               for c in fqcs),
+           f"fastqc_after_clipping must consume post-AR mapping_reads: {flattened(fqcs)}")
+        ok(sb.path("results/fastqc/after_clipping/zips/S1_R1_L0.pe.combined_fastqc.zip").exists(),
+           "fastqc_after_clipping post-AR output missing")
+
+    # full noar post-AR wiring: post_ar_noar -> mapping_reads_postar_noar -> paired bwa
+    sb.clean()
+    res, calls = sb.run("run_post_ar_trimming=true", "skip_adapterremoval=true",
+                        label="post_ar noar wiring")
+    if res.returncode == 0:
+        fp = calls_of(calls, "fastp")
+        ok(len(fp) == 1, f"post_ar noar wiring: fastp call count {len(fp)}")
+        pargs = fp[0]["args"] if fp else []
+        ok("--in1" in pargs and "--in2" in pargs,
+           f"post_ar noar wiring: expected paired fastp inputs {pargs}")
+        ok("results/pre_ar_reads/S1_R1.fastq.gz" in " ".join(pargs)
+           and "results/pre_ar_reads/S1_R2.fastq.gz" in " ".join(pargs),
+           f"post_ar noar wiring: wrong fastp inputs {pargs}")
+        p1 = sb.path("results/post_ar_fastq_trimmed/S1_L0_R1_postartrimmed.fq.gz")
+        p2 = sb.path("results/post_ar_fastq_trimmed/S1_L0_R2_postartrimmed.fq.gz")
+        ok(p1.exists() and read_text_any(p1).startswith("FASTP")
+           and p2.exists() and read_text_any(p2).startswith("FASTP"),
+           "post_ar noar R1/R2 outputs missing/not gzip FASTP")
+        ok(sb.path("results/mapping_reads/S1_R1.fastq.gz").read_bytes() == p1.read_bytes()
+           and sb.path("results/mapping_reads/S1_R2.fastq.gz").read_bytes() == p2.read_bytes(),
+           "post_ar noar outputs must feed mapping_reads R1/R2")
+        ok(not calls_of(calls, "AdapterRemoval"),
+           "post_ar noar wiring: AdapterRemoval must not run")
+        bwa_calls = calls_of(calls, "bwa")
+        ok(any(c["args"][0] == "sampe"
+               and "results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"])
+               and "results/mapping_reads/S1_R2.fastq.gz" in " ".join(c["args"])
+               for c in bwa_calls),
+           "post_ar noar mapping must use paired mapping_reads via bwa sampe")
+        ok(not any("results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"])
+                   for c in calls_of(calls, "fastqc")),
+           "fastqc_after_clipping must stay off when skip_adapterremoval=true")
+        ok(not sb.path("results/fastqc/after_clipping/zips/S1_R1_L0.pe.combined_fastqc.zip").exists(),
+           "fastqc_after_clipping output must not exist in skip_adapterremoval post-AR mode")
 
     # unzip_reference executed with a real gzip-compressed reference
     sb.clean()
@@ -1205,6 +1451,7 @@ def main():
         dedup_preseq_modes(sb)
         guards_and_filter(sb)
         config_value_guards(sb)
+        genotyping_branches_executed(sb)
         post_ar_and_filter_executed(sb)
         hostremoval_and_failure(sb)
     finally:

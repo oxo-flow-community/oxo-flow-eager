@@ -63,7 +63,13 @@ Derived from `main.oxoflow`:
   config-gated rules (`input_reads_raw`, `input_reads_lanemerge`,
   `input_reads_convert`); downstream rules declare that producer input and
   do not branch on file existence, so stale intermediates cannot override
-  the current configuration on a rerun.
+  the current configuration on a rerun. AdapterRemoval (or post-AR trimming,
+  when `run_post_ar_trimming=true`) output is staged into the canonical
+  mapping-read pair `results/mapping_reads/{sample}_R{1,2}.fastq.gz`
+  (`R2` is an empty placeholder for collapsed single-end mapping); mappers
+  consume that pair and branch on `skip_adapterremoval` to choose collapsed
+  (`samse`/`-U`/`bwa mem` single read) vs paired-end (`sampe`/`-1/-2`/
+  `bwa mem` R1+R2) mode.
   BAM input is supported via `bam_input=true` + `input_bam=<path>`, with two
   mutually exclusive modes. Default (BAM pass-through): the `indexinputbam`
   rule copies the BAM to `results/mapping/bwa/{sample}_PE.mapped.bam`
@@ -147,9 +153,14 @@ Key config knobs (all upstream defaults; `KEY=VALUE` overrides work):
   (used by raw mode and lanemerge's lane-tagged pattern)
 - `skip_fastqc`, `skip_adapterremoval`, `skip_preseq`, `skip_deduplication`,
   `skip_damage_calculation`, `skip_qualimap` — skip QC steps. Skipping
-  AdapterRemoval maps the pre-AR pair (`bwa_aln_noar` / `*_noar`, paired-end);
-  skipping deduplication runs `dedup_passthrough` so every downstream
-  consumer still gets `results/deduplication/{sample}/{sample}_rmdup.bam`.
+  AdapterRemoval stages the pre-AR pair into `mapping_reads` and maps it
+  paired-end (config-gated); skipping deduplication runs `dedup_passthrough`
+  so every downstream consumer still gets
+  `results/deduplication/{sample}/{sample}_rmdup.bam`. `run_post_ar_trimming=true`
+  feeds the trimmed reads into `mapping_reads` and (when AdapterRemoval runs)
+  `fastqc_after_clipping`; `large_ref=true` adds `samtools index -c` (with
+  an explicit `.bai` index path) for mappers, dedup/markduplicates,
+  passthrough, filtering, bam_trim, mapDamage rescaling and RG replacement.
 - `complexity_filter_poly_g=true` — enable the fastp poly-G filter
   (as upstream, only samples with 2-colour chemistry are filtered:
   also set `colour_chemistry=2`, e.g. NextSeq/NovaSeq; with the
@@ -230,12 +241,12 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | fastp | `fastp` | fastp 0.20.1 | Off by default, same as upstream (`complexity_filter_poly_g=false`). PE flags verbatim; input is the canonical `results/read_input/` pair (no existence-check precedence). **Upstream feeds fastp only the 2-colour-chemistry branch** (`ch_input_for_fastp.twocol`, main.nf lines 723-746): with the default `colour_chemistry=4` fastp runs on zero samples even when the flag is on. The port mirrors this gate (`when = complexity_filter_poly_g && colour_chemistry == 2`); use `colour_chemistry=2` to actually filter poly-G |
 | adapter_removal | `adapter_removal` | adapterremoval 2.3.2, adapterremovalfixprefix 0.0.5, pigz 2.6 | Runs on the canonical `results/pre_ar_reads/` pair (fastp output when active, else `read_input`) — no shell existence checks. Default PE collapse branch verbatim (`--collapse --trimns --trimqualities`, upstream 5-file cat list, `AdapterRemovalFixPrefix \| pigz -p <cpus-1>` with the thread count guarded at minimum 1); `skip_trim`, `preserve5p` and `mergedonly` select the matching upstream command/part list. `skip_collapse=true` fails fast (not ported). Stale workdir parts and declared outputs are removed before the tool runs |
 | fastqc_after_clipping | `fastqc_after_clipping` | fastqc 0.11.9 | Verbatim; zips to `zips/` |
-| bwa | `bwa_aln` (+ `bwa_aln_noar`) | bwa 0.7.17, samtools 1.12 | Default collapsed branch: `bwa aln -n/-l/-k/-o` + `bwa samse` with the eager `@RG` string; when `skip_adapterremoval=true`, `bwa_aln_noar` maps the pre-AR R1/R2 pair with `bwa sampe` (upstream PE branch). Both sort/index to the canonical mapped-BAM contract `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bai`) |
-| bwamem | `bwamem` (+ `bwamem_noar`) | bwa 0.7.17, samtools 1.12 | `bwa mem -t N` + sort + index with the eager @RG string; `when = config.mapper == 'bwamem'`. Default maps the collapsed AdapterRemoval reads single-end; `bwamem_noar` maps the pre-AR R1/R2 pair when `skip_adapterremoval=true`. Both write the canonical mapped-BAM path `results/mapping/bwa/{sample}_PE.mapped.bam` |
-| bowtie2 | `bowtie2` (+ `bowtie2_noar`) | bowtie2 2.4.4, samtools 1.12 | Default collapsed branch `bowtie2 -x reference -U <adapterremoval combined>`; `bowtie2_noar` uses `-1/-2` on the pre-AR pair. Both emit `--rg-id`/`--rg` read-group metadata and write the canonical mapped-BAM path (+ `.bai`); `when = config.mapper == 'bowtie2'` |
+| bwa | `bwa_aln` | bwa 0.7.17, samtools 1.12 | Consumes `results/mapping_reads/{sample}_R{1,2}.fastq.gz` + BWA index. Collapsed branch: `bwa aln -n/-l/-k/-o` + `bwa samse` with the eager `@RG` string; `skip_adapterremoval=true` switches to paired `bwa aln` R1/R2 + `bwa sampe` (upstream PE branch). Both sort/index to the canonical mapped-BAM contract `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bai`; `samtools index -c` under `large_ref=true`) |
+| bwamem | `bwamem` | bwa 0.7.17, samtools 1.12 | `bwa mem -t N` + sort + index with the eager @RG string; `when = config.mapper == 'bwamem'`. Collapsed mode maps `mapping_reads` R1 single-end; `skip_adapterremoval=true` passes R1+R2. Writes canonical `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bai`) |
+| bowtie2 | `bowtie2` | bowtie2 2.4.4, samtools 1.12 | Collapsed branch `bowtie2 -x reference -U <mapping_reads R1>`; `skip_adapterremoval=true` uses `-1/-2` on `mapping_reads` R1/R2. Emits `--rg-id`/`--rg` read-group metadata and writes the canonical mapped-BAM path (+ `.bai`); `when = config.mapper == 'bowtie2'` |
 | makeBT2Index | `make_bt2_index` | bowtie2 2.4.4 | `bowtie2-build` into `results/reference_genome/bt2_index/`; `when = config.mapper == 'bowtie2'` |
-| circulargenerator | `circulargenerator` | circularmapper 1.93.5, bwa | Copies the canonical reference into its workdir, runs `circulargenerator -e -i -s`, fails fast if the target contig produced no elongated reference, then `bwa index` on the actual tool output `reference.fa_<ext>_elongated` (declared output). The bundled fixture has no `chrMT`; use `circulartarget=chr1` on the fixture or a real chrMT reference |
-| circularmapper | `circularmapper` (+ `circularmapper_noar`) | bwa + circularmapper 1.93.5 | `bwa aln` on the elongated reference + `realignsamfile` + sort/index; collapsed `bwa samse` branch by default, paired `bwa sampe` in `circularmapper_noar` when `skip_adapterremoval=true`. Both declare the elongated reference and canonical reference as inputs and write the canonical mapped-BAM path (+ `.bai`) |
+| circulargenerator | `circulargenerator` | circularmapper 1.93.5, bwa | Copies the canonical reference into its workdir, runs `circulargenerator -e -i -s`, fails fast if the elongated FASTA is absent (real tool exits 0 silently when the target contig is missing), then `bwa index reference_<ext>.fa` and removes the tool's small `reference.fa_<ext>_elongated` changed-name marker. The declared outputs are the elongated FASTA `reference_<ext>.fa` + BWA index files. The bundled fixture has no `chrMT`; use `circulartarget=chr1` on the fixture or a real chrMT reference |
+| circularmapper | `circularmapper` | bwa + circularmapper 1.93.5 | `bwa aln`/`bwa samse` (collapsed) or `bwa aln` R1/R2 + `bwa sampe` (`skip_adapterremoval=true`) on the elongated FASTA `reference_<ext>.fa` + `realignsamfile` + sort/index. Declares `mapping_reads`, the elongated FASTA and canonical reference as inputs; writes the canonical mapped-BAM path (+ `.bai`) |
 | convertBam | `convert_bam` | samtools 1.12, pigz | BAM-to-FASTQ mode: `when = config.bam_input && config.run_convertinputbam`. Extracts a PAIR: `samtools collate -O -u \| samtools fastq -1/-2 -s /dev/null -0 /dev/null -n -F 0x900` + pigz (samtools fastq -1/-2 write FILES, not stdout; collate ensures mate pairing for the unique-QNAME requirement). Deviation from upstream's SE-only shape: the port is pure-PE. WIRED: `input_reads_convert` stages the pair into `results/read_input/`, feeding the single `fastqc` rule, fastp (when enabled) and `adapter_removal`; stale temp/declared outputs are cleared before conversion. Fixture `test/fixtures/bam/S1.bam` is dry-run-tested in test/run.sh and executed in test/test_branches.py |
 | indexinputbam | `indexinputbam` | samtools 1.12 | Verbatim gate (`bam != 'NA' && !run_convertinputbam` → `config.bam_input && !config.run_convertinputbam`) and script (`samtools index` with `-c` under `large_ref=true`; output tuple includes `.bai`). Copies the input BAM to the canonical mapped-BAM path `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bam.bai`) so the whole downstream chain (flagstat, markduplicates/dedup/passthrough, preseq, damageprofiler, qualimap, ...) consumes it unchanged; FASTQ preprocessing is when-gated off in this mode. Naming compromise: the CSI index produced by `-c` lands in a `.bai`-named file (upstream emits `*.{bai,csi}`) |
 | hostremoval_input_fastq | `hostremoval_input_fastq` | extract_map_reads.py (bundled) | One rule for every mapper, consuming the canonical mapped BAM and the canonical `results/read_input/{sample}_R{1,2}.fastq.gz` pair (`-m`, `-of`/`-or`, `-t`); `when = config.hostremoval_input_fastq && (!config.bam_input || config.run_convertinputbam)`. No existence-check fallback; lanemerge and convert inputs are already staged in `read_input`. The helper is container-scoped per **Tools** |
@@ -253,9 +264,9 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | mask_reference_for_pmdtools | `mask_reference_for_pmdtools` | bedtools 2.30.0 | `bedtools maskfasta`; `when = pmdtools_reference_mask && run_pmdtools` |
 | pmdtools | `pmdtools` | pmdtools 0.60, samtools | verbatim calmd|pmdtools filter + range chain incl. the 141 trap; `when = config.run_pmdtools` |
 | bam_trim | `bam_trim` | bamutil 1.0.15, samtools | `bam trimBam -L -R` (double-stranded none-UDG clip values) + sort/index; `when = config.run_trim_bam` |
-| post_ar_fastq_trimming | `post_ar_fastq_trimming` (+ `_noar`) | fastp 0.20.1 | Default collapsed branch trims the combined AdapterRemoval read (`--trim_front1/--trim_tail1`). `post_ar_fastq_trimming_noar` runs when `skip_adapterremoval=true` and uses the upstream PE branch on `pre_ar_reads` R1/R2 with `--trim_front1/2 --trim_tail1/2` and both outputs; `when = config.run_post_ar_trimming` |
+| post_ar_fastq_trimming | `post_ar_fastq_trimming` (+ `_noar`) | fastp 0.20.1 | Default collapsed branch trims the combined AdapterRemoval read (`--trim_front1/--trim_tail1`). `post_ar_fastq_trimming_noar` runs when `skip_adapterremoval=true` using the PE branch on `pre_ar_reads` R1/R2 with `--trim_front1/2 --trim_tail1/2` and both outputs. WIRED: `mapping_reads_postar[_noar]` consumes the trimmed output into the canonical mapping-read pair (feeding mappers), and `fastqc_after_clipping` consumes it through `mapping_reads` when AdapterRemoval runs; `when = config.run_post_ar_trimming` |
 | lanemerge | `lanemerge` + `lanemerge_r2` | cat (pigz 2.6) | Gated multi-lane mode (`run_lanemerge=true`, off by default): groups each sample's lane-tagged pairs from `raw_reads_dir` (`{sample}_L{lane}_R{1,2}.fastq.gz`) via `input_groups` (group_by = sample, keep = lane; Traitome/oxo-flow#231, oxo-flow >= 0.16.0) and `cat`s them into `results/lanemerging/`, staged into `results/read_input/` by `input_reads_lanemerge`. All selected samples must be lane-tagged; convert mode takes precedence over `run_lanemerge`. Deviations: merges raw per-lane pairs pre-clipping (not post-AR) and always merges R2 (pure-PE); a fail-fast `{input}` guard prevents silently empty merges |
-| lanemerge_hostremoval_fastq | `hostremoval_input_fastq` (shell switch) | extract_map_reads.py (bundled) | ported as part of the gated mode: when `run_lanemerge=true` the rule feeds the merged pair from `results/lanemerging/` instead of the raw one — upstream's raw-level merge-into-hostremoval semantics (main.nf 1197). Without lane-tagged files the raw pair is used, exactly as before |
+| lanemerge_hostremoval_fastq | `hostremoval_input_fastq` | extract_map_reads.py (bundled) | Ported via the canonical `results/read_input/` staging: with `run_lanemerge=true` that pair is the lanemerged pair (all selected samples must be lane-tagged); with BAM-convert mode it is the converted pair. The old per-sample raw-file fallback was removed; `hostremoval_input_fastq` consumes `read_input` directly |
 | library_merge | — | samtools 1.12 | not applicable — data model: upstream merges the per-LIBRARY dedup BAMs of a sample (`samtools merge`, main.nf 1967); the port's directory-input model has ONE library per sample (library = sample, lane = 0) and one BAM per sample at every stage, so there are no multi-library BAMs to merge. Model-checked 2026-09-07 (oxo-flow 0.17.2, 4-probe feasibility study): undeclared `{library}` fails at run; `[[values]]` fan-out + expand_inputs re-fans the merge per library value (last-writer-wins, not a gather); `input_groups` (group_by = sample) DOES fold `S1_LIB1`/`S1_LIB2` into one S1 group — but only after re-keying the entire chain per `{sample}_{library}` (upstream runs every step per library), a sizable model change. Declare each library as its own sample (or pre-merge) before running |
 | additional_library_merge | — | samtools 1.12 | not applicable — data model: same constraint as `library_merge` (merges the per-library bam_trim BAMs, main.nf 2320); the port has one BAM per sample per stage |
 | seqtype_merge | — | samtools 1.12 | not applicable — data model: upstream merges the per-seqtype mapped BAMs of mixed PE/SE libraries into one BAM per library (`samtools merge`, main.nf 1597); the port is pure-PE (sample = text before `_R1`/`_R2`) with one mapped BAM per sample, so there are no mixed-PE/SE BAMs to merge. Convert SE samples to PE or run SE-only samples separately |
@@ -264,7 +275,7 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | genotyping_ug | `genotyping_ug` | gatk3 3.5, bgzip | verbatim RealignerTargetCreator → IndelRealigner → UnifiedGenotyper → bgzip; `when = run_genotyping && genotyping_tool == 'ug'` |
 | genotyping_hc | `genotyping_hc` | gatk4 4.2.0.0, bgzip | verbatim HaplotypeCaller flags + bgzip; `when = run_genotyping && genotyping_tool == 'hc'` |
 | genotyping_freebayes | `genotyping_freebayes` | freebayes 1.3.5, bgzip | verbatim `freebayes -f -p -C [-g]` + bgzip; `when = run_genotyping && genotyping_tool == 'freebayes'` |
-| genotyping_angsd | `genotyping_angsd` | angsd 0.935 | verbatim bam.filelist + `angsd -GL -doGlF`; `when = run_genotyping && genotyping_tool == 'angsd'` |
+| genotyping_angsd | `genotyping_angsd` | angsd 0.935 | Runs in `results/genotyping/` (not an unused `angsd/` subdir), writes `bam.filelist` + `angsd -GL -doGlF -out {sample}.angsd`, and fails fast if `results/genotyping/{sample}.angsd.arg` is not produced; `when = run_genotyping && genotyping_tool == 'angsd'` |
 | bcftools_stats | `bcftools_stats` | bcftools 1.12 | `bcftools stats <vcf.gz> -F <fasta>`; `when = config.run_bcftools_stats` (source VCF via `bcftools_stats_source`) |
 | eigenstrat_snp_coverage | `eigenstrat_snp_coverage` | eigenstratdatabasetools 1.0.2, python 3.9.4 | Off by default, same as upstream. Verbatim: `eigenstrat_snp_coverage -i pileupcaller.double >double_eigenstrat_coverage.txt` + `parse_snp_cov.py` (bundled upstream script, called via `python3 scripts/parse_snp_cov.py` — oxo-flow does not auto-add `bin/` to PATH) |
 | metagenomic_complexity_filter | `metagenomic_complexity_filter` | bbduk 38.92 | verbatim `bbduk.sh -Xmx<g>g in=... threads=N entropymask=f entropy=<entropy> out=<in>_lowcomplexityremoved.fq.gz 2> <in>_bbduk.stats` — the output keeps upstream's `${input}_lowcomplexityremoved.fq.gz` naming; `when = metagenomic_complexity_filter && run_bam_filtering && bam_unmapped_type == 'fastq'` (upstream validates the same combination at workflow start, main.nf 115-122) |
@@ -280,8 +291,8 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | nuclear_contamination | `nuclear_contamination` | angsd 0.935 (contaminationX) | verbatim contaminationX invocation; `when = config.run_nuclear_contamination` |
 | endorSpy | `endor_spy` | endorSpy | `endorS.py -o json -n <sample> <flagstat>`; `when = config.run_endor_spy` (upstream runs it unconditionally; the port gates it to keep the default path unchanged) |
 | print_nuclear_contamination | `print_nuclear_contamination` | grep | report row extraction; `when = config.run_nuclear_contamination` |
-| multivcfanalyzer | `multivcfanalyzer` | multivcfanalyzer 0.85.2, pigz | verbatim cohort run over all UG VCFs (expand_inputs over `multivcf_samples`); `when = run_genotyping && genotyping_tool == 'ug' && run_multivcfanalyzer` |
-| vcf2genome | `vcf2genome` | vcf2genome 0.91, pigz | verbatim consensus call incl. refMod/uncertainty fastas; `when = config.run_vcf2genome` |
+| multivcfanalyzer | `multivcfanalyzer` | multivcfanalyzer 0.85.2, pigz | Copies each UG VCF from `results/genotyping/` into `results/multivcfanalyzer/` before `pigz -d` (so `*.vcf` is non-empty in the tool workdir and the shared input is not mutated), runs the cohort `multivcfanalyzer ... *.vcf`, then compresses the outputs; `when = run_genotyping && genotyping_tool == 'ug' && run_multivcfanalyzer` |
+| vcf2genome | `vcf2genome` | vcf2genome 0.91, pigz | Copies the UG VCF into `results/consensus_sequence/` before decompressing (fixes the `$OLDPWD` path that looked for a missing `.vcf` in the consensus dir), runs `vcf2genome` with the canonical reference, verifies/compresses `{sample}.fasta`, `_refmod` and `_uncertainty`; `when = config.run_vcf2genome` |
 | multiqc | `multiqc` | multiqc 1.16 | `multiqc -f --config assets/multiqc_config.yaml .` (the upstream `--title/--filename` run-name flags are nf-core boilerplate and are dropped). Module files are staged into per-module subdirs mirroring the upstream multiqc process inputs; staging is guarded so skipped modules are simply absent. Report at `results/multiqc/multiqc_report.html` |
 | output_documentation | — | — | not ported — nf-core boilerplate docs process (markdown_to_html.py of static run docs); upstream runs it unconditionally, so porting it would change the default plan for zero analytical value |
 | get_software_versions | — | — | not ported — nf-core boilerplate versions process (scrapes `$workflow`/`$nextflow` native variables into a versions.yml; a versions.yml has no oxo-flow equivalent, and `scrape_software_versions.py` targets Nextflow env vars) |
@@ -316,18 +327,23 @@ Additional deviations from upstream (all on the default path):
     BAM-converted), replacing the old `fastqc_lanemerged` / `fastqc_baminput`
     twins.
 - Contract deviations from the 2026-12-18 audit fixes:
-  - All mappers (`bwaaln`, `bwamem`, `bowtie2`, `circularmapper`) write the
-    canonical mapped-BAM contract `results/mapping/bwa/{sample}_PE.mapped.bam`
-    (+ `.bai`), so every downstream rule (flagstat, dedup, preseq,
-    damageprofiler, qualimap, filtering, genotyping, ...) consumes it
-    unchanged. `*_noar` variants map the pre-AR pair when
-    `skip_adapterremoval=true`; collapsed branches map the AdapterRemoval
-    output. `samtools_filter` and `hostremoval_input_fastq` are single rules
-    again (no per-mapper BAM naming).
-  - `skip_adapterremoval=true` bypasses AdapterRemoval and maps the
-    pre-AR pair (`*_noar`, paired-end); `skip_deduplication=true` runs
-    `dedup_passthrough` to keep the `_rmdup.bam` contract for all consumers.
-    `post_ar_fastq_trimming_noar` covers the PE post-AR branch.
+  - All mappers (`bwaaln`, `bwamem`, `bowtie2`, `circularmapper`) consume the
+    canonical `results/mapping_reads/{sample}_R{1,2}.fastq.gz` pair and write
+    the canonical mapped-BAM contract
+    `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bai`), so every
+    downstream rule (flagstat, dedup, preseq, damageprofiler, qualimap,
+    filtering, genotyping, ...) consumes it unchanged. One rule per mapper
+    branches on `skip_adapterremoval` (collapsed vs paired-end) instead of
+    duplicating `*_noar` rules; `mapping_reads_{ar,postar,prear,postar_noar}`
+    stage the selected reads config-gated. `samtools_filter` and
+    `hostremoval_input_fastq` are single rules again (no per-mapper BAM naming).
+  - `skip_adapterremoval=true` bypasses AdapterRemoval and maps the pre-AR
+    pair paired-end through `mapping_reads_prear`; `skip_deduplication=true`
+    runs `dedup_passthrough` to keep the `_rmdup.bam` contract for all
+    consumers. `post_ar_fastq_trimming[_noar]` feeds
+    `mapping_reads_postar[_noar]` (mappers) and `fastqc_after_clipping`
+    (mapping QC), matching upstream `ch_post_ar_trimming_for_lanemerge`
+    routing.
   - Input selection is config-gated staging, not file existence: stale
     `convert_bam` / `lanemerging` / `FastP` files cannot override a raw run,
     and toggling modes on rerun overwrites the canonical inputs. Adapter
@@ -348,10 +364,23 @@ Additional deviations from upstream (all on the default path):
   - `unzip_reference=true` now owns the canonical reference (`gunzip` +
     `samtools faidx`) while `make_fasta_index` is gated off; `make_seq_dict`
     and `make_bwa_index` consume `results/reference_genome/fasta_index/reference.fa`.
-  - `circulargenerator` fails fast when the target contig is absent (the
-    bundled fixture has `chr1`/`chr2`, no `chrMT`; use
-    `circulartarget=chr1` on the fixture) and declares the real tool output
-    `reference.fa_<ext>_elongated`.
+  - `circulargenerator` mirrors the real circularmapper 1.93.5 output:
+    elongated FASTA `reference_<ext>.fa` is indexed/aligned, while the
+    small `reference.fa_<ext>_elongated` changed-name list is only a tool
+    marker (not a sequence) and is removed. It fails fast when the target
+    contig is absent (fixture has `chr1`/`chr2`, no `chrMT`; use
+    `circulartarget=chr1` on the fixture or a chrMT reference).
+  - Genotyping branch paths fixed and executed with stubs: `vcf2genome`
+    copies/decompresses the VCF in `results/consensus_sequence/` (shared UG
+    VCF untouched), `multivcfanalyzer` decompresses copies in its own
+    workdir before running, and `genotyping_angsd` writes the declared
+    `results/genotyping/{sample}.angsd.arg`. `single_end=true` fails fast
+    on every entry route (FASTQ, BAM pass-through, BAM convert);
+    `large_ref=true` adds `samtools index -c` on the main mapped/dedup/
+    filter/trim/rescale/RG paths; `rm -rf` cleanup paths are quoted.
+  - The test stubs now write real gzip streams for pigz/fastp/AdapterRemoval
+    parts/bgzip and tests decompress/assert valid gzip content; the
+    circulargenerator stub mimics both the elongated FASTA and the marker.
 - Metagenomic-chain deviations (`rules/branches.oxoflow` B32-B37, all off by
   default):
   - upstream's run-level validation (main.nf 115-137) becomes rule gates +
@@ -442,15 +471,21 @@ wiring, env pins, config guards), a 43-case engine dry-run plan matrix
 (every gated branch/config combination must be reachable with no
 `unreachable` rules), and executed runs against the real oxo-flow engine in
 a temporary workdir with deterministic boundary stubs
-(`test/stub_tools.py`) — 682 assertions covering all four mappers with and
-without AdapterRemoval, the 2x2 skip matrix, the full AdapterRemoval
-flag matrix (8 combinations), stale-file precedence and mode toggles,
-BAM pass-through/convert, lanemerge, fastp, dedup/preseq modes,
-pileupCaller method/transitions, filters, post-AR, unzip reference,
-failure injection, rerun recovery and numeric/content output checks. The
-stubs assert command-line contracts and write deterministic marker outputs;
-they do not implement the algorithms. Real-tool evidence is recorded under
-**Live verification** below.
+(`test/stub_tools.py`) — 757 assertions covering all four mappers with and
+without AdapterRemoval (collapsed/paired mapping_reads contracts), the 2x2
+skip matrix, the full AdapterRemoval flag matrix (8 combinations), stale-file
+precedence and mode toggles, BAM pass-through/convert, lanemerge, fastp,
+dedup/preseq modes, pileupCaller method/transitions, filters, post-AR
+collapsed/paired wiring into mapping and FastQC, unzip reference, genotyping
+branch paths (`genotyping_ug`/`hc`/`freebayes`/`angsd`, `vcf2genome`,
+`multivcfanalyzer`, `bcftools_stats`, RG replacement), large_ref indexing,
+single_end guards on every route, failure injection, rerun recovery and
+numeric/content/gzip validation checks. The stub pigz/fastp/bgzip and
+AdapterRemoval parts write real gzip streams and tests assert valid gzip
+content; circulargenerator's stub mimics the real elongated FASTA plus
+marker. The stubs assert command-line contracts and write deterministic
+marker outputs; they do not implement the algorithms. Real-tool evidence is
+recorded under **Live verification** below.
 
 ## Live verification
 
@@ -466,14 +501,15 @@ fixtures; no env installs):**
 
 | Case | Evidence |
 |---|---|
-| default chain (`multiqc` target = full 15-rule default plan) | 15/15 rules succeeded with real tools: `input_reads_raw`, `make_fasta_index`, `fastqc`, `pre_ar_reads_input`, `make_bwa_index`, `make_seq_dict`, `adapter_removal`, `bwa_aln`, `fastqc_after_clipping`, `markduplicates`, `preseq`, `samtools_flagstat`, `damageprofiler`, `qualimap`, `multiqc` |
-| `mapper=bwamem` (`samtools_flagstat` target) | 6/6 succeeded with real `bwa mem` writing canonical `results/mapping/bwa/S1_PE.mapped.bam` |
-| `mapper=bowtie2` (`samtools_flagstat` target) | 7/7 succeeded including `make_bt2_index` and RG-tagged `bowtie2` |
-| `mapper=circularmapper` (`circulartarget=chr1`, `samtools_flagstat` target) | 7/7 succeeded with real `circulargenerator`/`bwa`/`realignsamfile`; default `chrMT` fails fast on the fixture (no chrMT contig) |
-| `skip_adapterremoval=true` (`samtools_flagstat` target) | 5/5 succeeded via `bwa_aln_noar` PE branch |
-| `skip_deduplication=true` (`damageprofiler` target) | 8/8 succeeded via `dedup_passthrough` |
+| default chain (`multiqc` target = full 16-rule default plan) | 16/16 rules succeeded with real tools: `input_reads_raw`, `make_fasta_index`, `fastqc`, `pre_ar_reads_input`, `make_bwa_index`, `make_seq_dict`, `adapter_removal`, `mapping_reads_ar`, `bwa_aln`, `fastqc_after_clipping`, `markduplicates`, `preseq`, `samtools_flagstat`, `damageprofiler`, `qualimap`, `multiqc` |
+| `mapper=bwamem` (`samtools_flagstat` target) | 8/8 succeeded with real `bwa mem` consuming `mapping_reads` and writing canonical `results/mapping/bwa/S1_PE.mapped.bam` |
+| `mapper=bowtie2` (`samtools_flagstat` target) | 8/8 succeeded including `make_bt2_index`, `mapping_reads` and RG-tagged `bowtie2` |
+| `mapper=circularmapper` (`circulartarget=chr1`, `samtools_flagstat` target) | 8/8 succeeded with real `circulargenerator`/`bwa`/`realignsamfile`: elongated FASTA `reference_100.fa` (2705 bytes, real FASTA header), BWA index files, mapped BAM 73,244 bytes; flagstat 3,585/3,635 mapped (98.62%). Default `chrMT` fails fast on the fixture (no chrMT contig) |
+| `run_post_ar_trimming=true` (`samtools_flagstat` target) | 9/9 succeeded: real fastp post-AR trim → `mapping_reads_postar` → `bwa_aln` → flagstat |
+| `skip_adapterremoval=true` (`samtools_flagstat` target) | 7/7 succeeded via `mapping_reads_prear` + paired `bwa_aln` branch |
+| `skip_deduplication=true` (`damageprofiler` target) | 9/9 succeeded via `mapping_reads_ar` + `dedup_passthrough` + downstream damageprofiler |
 | `adapter_removal` stage alone | 3/3 succeeded with real AdapterRemoval (4.0s) |
-| `test/run.sh` + `test/test_branches.py` | PASS on engine 0.36.1+b6702d36: 682 executed/stub assertions, 0 failed; 43 plan-matrix cases |
+| `test/run.sh` + `test/test_branches.py` | PASS on engine 0.36.1+b6702d36: 757 executed/stub assertions, 0 failed; 43 plan-matrix cases |
 | `validate` / `lint` | 73 rules, 0 errors (lint warnings only: intentional mutually exclusive shared-output writers) |
 
 Historical container-based run table (kept for provenance):

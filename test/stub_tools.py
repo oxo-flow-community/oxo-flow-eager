@@ -102,6 +102,21 @@ def write(path, text):
     p.write_text(text, encoding="utf-8")
 
 
+def write_gz(path, text):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(p, "wt", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def read_maybe_gz(path):
+    data = Path(path).read_bytes()
+    try:
+        return gzip.decompress(data).decode("utf-8", "replace")
+    except Exception:
+        return data.decode("utf-8", "replace")
+
+
 def positional(args, value_opts):
     out = []
     skip = False
@@ -202,12 +217,9 @@ def do_samtools(args):
 
 
 def do_picard(args):
-    sub = next((a for a in args if a in ("CreateSequenceDictionary", "MarkDuplicates")), None)
+    sub = next((a for a in args if a in ("CreateSequenceDictionary", "MarkDuplicates", "AddOrReplaceReadGroups")), None)
     if sub == "CreateSequenceDictionary":
-        src = opt_value(args, ["R", "R="]) or ""
-        if src.endswith("="):
-            src = ""
-        src = next((a.split("=", 1)[1] for a in args if a.startswith("R=")), None) or src
+        src = next((a.split("=", 1)[1] for a in args if a.startswith("R=")), None) or ""
         out = next((a.split("=", 1)[1] for a in args if a.startswith("O=")), None)
         write(out, f"DICT|{src}\n")
     elif sub == "MarkDuplicates":
@@ -216,6 +228,13 @@ def do_picard(args):
         met = next((a.split("=", 1)[1] for a in args if a.startswith("METRICS_FILE=")), "")
         write(out, f"MARKDUP|{inp}\n")
         write(met, f"METRICS|{inp}\n")
+    elif sub == "AddOrReplaceReadGroups":
+        inp = next((a.split("=", 1)[1] for a in args if a.startswith("I=")), "")
+        out = next((a.split("=", 1)[1] for a in args if a.startswith("O=")), "")
+        if inp and not Path(inp).exists():
+            print(f"stub picard AddOrReplaceReadGroups: input missing {inp}", file=sys.stderr)
+            sys.exit(1)
+        write(out, f"ADDORREPLACEREADGROUPS|{inp}|{' '.join(args)}\n")
     else:
         print("stub picard: unsupported subcommand", file=sys.stderr)
         sys.exit(1)
@@ -269,11 +288,21 @@ def do_bowtie2(args):
 
 
 def do_circulargenerator(args):
+    # Real circularmapper 1.93.5 writes the elongated FASTA as
+    # <basename>_<ext>.<extension> (reference.fa -> reference_100.fa) and a
+    # small name-list marker <input>_<ext>_elongated containing the target.
     ext = opt_value(args, ["-e"])
     src = opt_value(args, ["-i"])
     target = opt_value(args, ["-s"])
-    out = f"{Path(src).name}_{ext}_elongated"
-    write(out, f"ELONGATED|{src}|{target}|{ext}\n")
+    src_path = Path(src)
+    out = f"{src_path.stem}_{ext}{src_path.suffix}"
+    if src_path.exists() and target and target in src_path.read_text(errors="replace"):
+        seq = src_path.read_text(errors="replace")
+        write(out, seq + f"\n>{target}_elongated_extra\nACGTACGTACGT\n")
+        write(f"{src_path.name}_{ext}_elongated", f"{target}\n")
+    else:
+        # mirrors the real tool's silent no-output exit when the target is absent
+        pass
 
 
 def do_realignsamfile(args):
@@ -294,7 +323,7 @@ def do_adapterremoval(args):
         "pair2.truncated.gz",
     ]
     for part in parts:
-        write(f"{base}.{part}", f"{part}|{base}|{marker}|{first_line(f2) if f2 else '?'}\n")
+        write_gz(f"{base}.{part}", f"{part}|{base}|{marker}|{first_line(f2) if f2 else '?'}\n")
     skip_part = stub_env("STUB_AR_SKIP_PART")
     if skip_part:
         t = Path(f"{base}.{skip_part}")
@@ -304,7 +333,7 @@ def do_adapterremoval(args):
 
 
 def do_adapterremoval_fixprefix(args):
-    sys.stdout.write(Path(args[-1]).read_text())
+    sys.stdout.write(read_maybe_gz(args[-1]))
 
 
 def do_pigz(args):
@@ -326,20 +355,23 @@ def do_pigz(args):
         for f in files:
             src = Path(f)
             if "-d" in args:
-                if f.endswith(".gz"):
-                    dst = Path(f[:-3])
-                else:
-                    dst = Path(f + ".uncompressed")
-                dst.write_bytes(src.read_bytes())
+                dst = Path(f[:-3]) if f.endswith(".gz") else Path(f + ".uncompressed")
+                data = gzip.decompress(src.read_bytes()) if f.endswith(".gz") else src.read_bytes()
+                dst.write_bytes(data)
                 if src.exists():
                     src.unlink()
             else:
                 dst = Path(f + ".gz")
-                dst.write_bytes(src.read_bytes())
+                with gzip.open(dst, "wb") as fh:
+                    fh.write(src.read_bytes())
                 if src.exists():
                     src.unlink()
     else:
-        sys.stdout.buffer.write(sys.stdin.buffer.read())
+        data = sys.stdin.buffer.read()
+        if "-d" in args:
+            sys.stdout.buffer.write(gzip.decompress(data))
+        else:
+            sys.stdout.buffer.write(gzip.compress(data))
 
 
 def do_fastp(args):
@@ -348,9 +380,9 @@ def do_fastp(args):
     o1 = opt_value(args, ["--out1"])
     o2 = opt_value(args, ["--out2"])
     js = opt_value(args, ["--json"])
-    write(o1, f"FASTP|{i1}|{i2}\n")
+    write_gz(o1, f"FASTP|{i1}|{i2}\n")
     if o2:
-        write(o2, f"FASTP|{i2}|{i1}\n")
+        write_gz(o2, f"FASTP|{i2}|{i1}\n")
     if js:
         write(js, json.dumps(args) + "\n")
 
@@ -427,6 +459,125 @@ def do_eigenstrat(args):
     print("S1 10 20\nS2 12 20")
 
 
+def do_bgzip(args):
+    files = []
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a in ("-@", "-b", "-l"):
+            skip = True
+            continue
+        if not a.startswith("-"):
+            files.append(a)
+    for f in files:
+        src = Path(f)
+        if not src.exists():
+            print(f"stub bgzip: missing {f}", file=sys.stderr)
+            sys.exit(1)
+        dst = Path(f + ".gz")
+        with gzip.open(dst, "wb") as fh:
+            fh.write(src.read_bytes())
+        src.unlink()
+
+
+def do_gatk3(args):
+    sub = opt_value(args, ["-T"]) or ""
+    out = opt_value(args, ["-o"])
+    inp = opt_value(args, ["-I"])
+    if inp and not Path(inp).exists():
+        print(f"stub gatk3: input missing {inp}", file=sys.stderr)
+        sys.exit(1)
+    if sub == "RealignerTargetCreator":
+        write(out, f"INTERVALS|{inp}|{' '.join(args)}\n")
+    elif sub == "IndelRealigner":
+        write(out, f"REALIGNED_BAM|{inp}|{' '.join(args)}\n")
+    elif sub == "UnifiedGenotyper":
+        write(out, f"VCF|UG|{inp}|{' '.join(args)}\n")
+    else:
+        print(f"stub gatk3: unsupported subcommand {sub}", file=sys.stderr)
+        sys.exit(1)
+
+
+def do_gatk(args):
+    out = opt_value(args, ["-O"])
+    inp = opt_value(args, ["-I"])
+    if "HaplotypeCaller" in args and inp and not Path(inp).exists():
+        print(f"stub gatk: input missing {inp}", file=sys.stderr)
+        sys.exit(1)
+    write(out, f"VCF|HC|{inp}|{' '.join(args)}\n")
+
+
+def do_freebayes(args):
+    pos = positional(args, {"-f", "-p", "-C", "-g"})
+    bam = pos[-1] if pos else "?"
+    if bam and not Path(bam).exists():
+        print(f"stub freebayes: input missing {bam}", file=sys.stderr)
+        sys.exit(1)
+    print(f"VCF|FREEBAYES|{bam}|{' '.join(args)}")
+
+
+def do_angsd(args):
+    out = opt_value(args, ["-out"])
+    fl = Path("bam.filelist")
+    bamlist = fl.read_text() if fl.exists() else ""
+    if not bamlist.strip():
+        print("stub angsd: empty bam.filelist", file=sys.stderr)
+        sys.exit(1)
+    write(f"{out}.arg", f"ANGSD_ARG|{out}|{bamlist.strip()}|{' '.join(args)}\n")
+
+
+def do_vcf2genome(args):
+    draft = opt_value(args, ["-draft"])
+    draftname = opt_value(args, ["-draftname"]) or "sample"
+    vcf = opt_value(args, ["-in"])
+    ref = opt_value(args, ["-ref"])
+    refmod = opt_value(args, ["-refMod"])
+    unc = opt_value(args, ["-uncertain"])
+    if not vcf or not Path(vcf).exists():
+        print(f"stub vcf2genome: VCF missing in cwd: {vcf}", file=sys.stderr)
+        sys.exit(1)
+    if ref and not Path(ref).exists():
+        print(f"stub vcf2genome: reference missing: {ref}", file=sys.stderr)
+        sys.exit(1)
+    vcf_text = Path(vcf).read_text(errors="replace").splitlines()[0]
+    write(draft, f">{draftname}\nCONSENSUS|{vcf_text}\n")
+    write(refmod, f">{draftname}_refmod\nREFMOD|{vcf_text}\n")
+    write(unc, f">{draftname}_uncertainty\nUNCERTAIN|{vcf_text}\n")
+
+
+def do_multivcfanalyzer(args):
+    vcfs = [a for a in args if a.endswith(".vcf")]
+    if not vcfs:
+        print("stub multivcfanalyzer: no *.vcf files in cwd", file=sys.stderr)
+        sys.exit(1)
+    contents = []
+    for v in vcfs:
+        if not Path(v).exists():
+            print(f"stub multivcfanalyzer: missing {v}", file=sys.stderr)
+            sys.exit(1)
+        first = Path(v).read_text(errors="replace").splitlines()[0]
+        contents.append(f"{v}={first}")
+    marker = "|".join(contents)
+    write("fullAlignment.fasta", f">full\nFULL|{marker}\n")
+    write("info.txt", f"INFO|{marker}\n")
+    write("snpAlignment.fasta", f">snp\nSNPALN|{marker}\n")
+    write("snpAlignmentIncludingRefGenome.fasta", f">snp_ref\nSNPALNREF|{marker}\n")
+    write("snpStatistics.tsv", f"SNPSTATS|{marker}\n")
+    write("snpTable.tsv", f"SNPTABLE|{marker}\n")
+    write("snpTableForSnpEff.tsv", f"SNPEFF|{marker}\n")
+    write("snpTableWithUncertaintyCalls.tsv", f"UNCERTAIN|{marker}\n")
+    write("structureGenotypes.tsv", f"STRUCT|{marker}\n")
+    write("structureGenotypes_noMissingData-Columns.tsv", f"STRUCT2|{marker}\n")
+    write("MultiVCFAnalyzer.json", json.dumps({"vcfs": vcfs}) + "\n")
+
+
+
+def do_bcftools(args):
+    print("BCFTOOLS|" + " ".join(args))
+
+
 HANDLERS = {
     "rename": do_rename,
     "fastqc": do_fastqc,
@@ -449,6 +600,14 @@ HANDLERS = {
     "extract_map_reads.py": do_extract_map_reads,
     "pileupCaller": do_pileupcaller,
     "eigenstrat_snp_coverage": do_eigenstrat,
+    "bgzip": do_bgzip,
+    "gatk3": do_gatk3,
+    "gatk": do_gatk,
+    "freebayes": do_freebayes,
+    "angsd": do_angsd,
+    "vcf2genome": do_vcf2genome,
+    "multivcfanalyzer": do_multivcfanalyzer,
+    "bcftools": do_bcftools,
 }
 
 
