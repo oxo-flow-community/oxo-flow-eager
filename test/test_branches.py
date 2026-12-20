@@ -14,6 +14,7 @@ rule-shell strictness, config-key wiring and env pinning. Real-tool evidence
 comes from the bench-host engine run recorded in the PR.
 """
 import argparse
+import ast
 import gzip
 import hashlib
 import json
@@ -22,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -35,6 +37,10 @@ STUB_NAMES = [
     "damageprofiler", "qualimap", "multiqc", "extract_map_reads.py",
     "pileupCaller", "eigenstrat_snp_coverage", "bgzip", "gatk3", "gatk",
     "freebayes", "angsd", "vcf2genome", "multivcfanalyzer", "bcftools",
+    "mtnucratio", "contamination", "endorS.py", "bam", "bedtools",
+    "bbduk.sh", "kraken2", "malt-run", "MaltExtract",
+    "postprocessing.AMPS.r", "mapDamage", "pmdtools",
+    "sexdeterrmine",
 ]
 
 FAILURES = []
@@ -155,7 +161,8 @@ class Sandbox:
         if rerun:
             flags.append("--rerun")
         if target:
-            flags += ["-t", target]
+            for tgt in ([target] if isinstance(target, str) else target):
+                flags += ["-t", tgt]
         cmd = [self.engine, "run", "main.oxoflow"] + flags + list(overrides) + list(extra_args)
         res = subprocess.run(cmd, cwd=self.wd, env=self.env(log, env_extra), universal_newlines=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
@@ -238,6 +245,220 @@ def static_checks():
             unpinned.append(d)
     ok(not unpinned, f"envs/eager.yaml has unpinned dependencies: {unpinned}")
     ok(len(deps) >= 40, f"expected >=40 env pins, found {len(deps)}")
+
+    ok("/opt/conda/" not in text, "hardcoded /opt/conda path remains in workflow rules")
+    ok("$ROOT/{input" not in text and "$ROOT/{config" not in text,
+       "unguarded $ROOT/prefix path template remains in workflow rules")
+    for b in blocks:
+        rule_m = re.search(r'^name\s*=\s*"([^"]+)"', b, re.M)
+        shell_m = re.search(r"shell\s*=\s*'''(.*?)'''", b, re.S)
+        if shell_m and "rootpath" in shell_m.group(1):
+            ok("rootpath()" in shell_m.group(1),
+               f"rule {rule_m.group(1) if rule_m else '?'} uses rootpath without helper definition")
+
+    # Defaults alignment against nf-core/eager 2.5.3 nextflow.config.
+    try:
+        import tomllib
+        config = tomllib.loads(main)["config"]
+    except ModuleNotFoundError:
+        config = {}
+        block = re.search(r"\[config\]\n(.*?)\n\[defaults\]", main, re.S).group(1)
+        for line in block.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, raw = line.split("=", 1)
+            raw = re.sub(r"\btrue\b", "True", raw.strip())
+            raw = re.sub(r"\bfalse\b", "False", raw)
+            try:
+                val = ast.literal_eval(raw.split("#", 1)[0].strip())
+            except (ValueError, SyntaxError):
+                val = raw.strip().strip('"')
+            config[key.strip()] = val
+    upstream_defaults = {
+        "single_end": False,
+        "udg_type": "none",
+        "single_stranded": False,
+        "colour_chemistry": 4,
+        "skip_fastqc": False,
+        "skip_adapterremoval": False,
+        "skip_preseq": False,
+        "skip_deduplication": False,
+        "skip_damage_calculation": False,
+        "skip_qualimap": False,
+        "complexity_filter_poly_g": False,
+        "complexity_filter_poly_g_min": 10,
+        "clip_forward_adaptor": "AGATCGGAAGAGCACACGTCTGAACTCCAGTCAC",
+        "clip_reverse_adaptor": "AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGTA",
+        "clip_readlength": 30,
+        "clip_min_read_quality": 20,
+        "min_adap_overlap": 1,
+        "skip_collapse": False,
+        "skip_trim": False,
+        "preserve5p": False,
+        "mergedonly": False,
+        "qualitymax": 41,
+        "run_post_ar_trimming": False,
+        "post_ar_trim_front": 7,
+        "post_ar_trim_tail": 7,
+        "post_ar_trim_front2": 7,
+        "post_ar_trim_tail2": 7,
+        "mapper": "bwaaln",
+        "bwaalnn": 0.01,
+        "bwaalnk": 2,
+        "bwaalnl": 1024,
+        "bwaalno": 2,
+        "circularextension": 500,
+        "circulartarget": "MT",
+        "circularfilter": False,
+        "bt2_alignmode": "local",
+        "bt2_sensitivity": "sensitive",
+        "bt2n": 0,
+        "bt2l": 0,
+        "bt2_trim5": 0,
+        "bt2_trim3": 0,
+        "bt2_maxins": 500,
+        "hostremoval_input_fastq": False,
+        "hostremoval_mode": "remove",
+        "run_bam_filtering": False,
+        "bam_mapping_quality_threshold": 0,
+        "bam_unmapped_type": "discard",
+        "dedupper": "markduplicates",
+        "dedup_all_merged": False,
+        "preseq_step_size": 1000,
+        "preseq_mode": "c_curve",
+        "preseq_bootstrap": 100,
+        "preseq_maxextrap": 10000000000,
+        "preseq_cval": 0.95,
+        "preseq_terms": 100,
+        "damage_calculation_tool": "damageprofiler",
+        "damageprofiler_length": 100,
+        "damageprofiler_threshold": 15,
+        "damageprofiler_yaxis": 0.30,
+        "mapdamage_downsample": 0,
+        "mapdamage_yaxis": 0.30,
+        "run_pmdtools": False,
+        "pmdtools_range": 10,
+        "pmdtools_threshold": 3,
+        "pmdtools_max_reads": 10000,
+        "pmdtools_platypus": False,
+        "run_mapdamage_rescaling": False,
+        "rescale_length_5p": 0,
+        "rescale_length_3p": 0,
+        "rescale_seqlength": 12,
+        "run_bedtools_coverage": False,
+        "anno_file_is_unsorted": False,
+        "run_trim_bam": False,
+        "bamutils_clip_double_stranded_none_udg_left": 0,
+        "bamutils_clip_double_stranded_none_udg_right": 0,
+        "bamutils_clip_double_stranded_half_udg_left": 0,
+        "bamutils_clip_double_stranded_half_udg_right": 0,
+        "bamutils_clip_single_stranded_none_udg_left": 0,
+        "bamutils_clip_single_stranded_none_udg_right": 0,
+        "bamutils_clip_single_stranded_half_udg_left": 0,
+        "bamutils_clip_single_stranded_half_udg_right": 0,
+        "bamutils_softclip": False,
+        "run_genotyping": False,
+        "genotyping_source": "raw",
+        "gatk_call_conf": 30,
+        "gatk_ploidy": 2,
+        "gatk_downsample": 250,
+        "gatk_hc_out_mode": "EMIT_VARIANTS_ONLY",
+        "gatk_hc_emitrefconf": "GVCF",
+        "gatk_ug_genotype_model": "SNP",
+        "gatk_ug_out_mode": "EMIT_VARIANTS_ONLY",
+        "gatk_ug_defaultbasequalities": "",
+        "freebayes_C": 1,
+        "freebayes_g": 0,
+        "freebayes_p": 2,
+        "pileupcaller_method": "randomHaploid",
+        "pileupcaller_transitions_mode": "AllSites",
+        "pileupcaller_min_map_quality": 30,
+        "pileupcaller_min_base_quality": 30,
+        "angsd_glmodel": "samtools",
+        "angsd_glformat": "binary",
+        "angsd_createfasta": False,
+        "angsd_fastamethod": "random",
+        "run_bcftools_stats": True,
+        "run_vcf2genome": False,
+        "vcf2genome_minc": 5,
+        "vcf2genome_minq": 30,
+        "vcf2genome_minfreq": 0.8,
+        "run_multivcfanalyzer": False,
+        "write_allele_frequencies": False,
+        "min_genotype_quality": 30,
+        "min_base_coverage": 5,
+        "min_allele_freq_hom": 0.9,
+        "min_allele_freq_het": 0.9,
+        "snp_eff_results": "NA",
+        "reference_gff_annotations": "NA",
+        "reference_gff_exclude": "NA",
+        "run_mtnucratio": False,
+        "mtnucratio_header": "MT",
+        "run_sexdeterrmine": False,
+        "run_nuclear_contamination": False,
+        "contamination_chrom_name": "X",
+        "run_metagenomic_screening": False,
+        "metagenomic_complexity_filter": False,
+        "metagenomic_complexity_entropy": 0.3,
+        "metagenomic_min_support_reads": 1,
+        "percent_identity": 85,
+        "malt_mode": "BlastN",
+        "malt_alignment_mode": "SemiGlobal",
+        "malt_top_percent": 1,
+        "malt_min_support_mode": "percent",
+        "malt_min_support_percent": 0.01,
+        "malt_max_queries": 100,
+        "malt_memory_mode": "load",
+        "malt_sam_output": False,
+        "run_maltextract": False,
+        "maltextract_filter": "def_anc",
+        "maltextract_toppercent": 0.01,
+        "maltextract_destackingoff": False,
+        "maltextract_downsamplingoff": False,
+        "maltextract_duplicateremovaloff": False,
+        "maltextract_matches": False,
+        "maltextract_megansummary": False,
+        "maltextract_percentidentity": 85.0,
+        "maltextract_topalignment": False,
+    }
+    for key, expected in upstream_defaults.items():
+        ok(key in config, f"config missing upstream default key {key}")
+        if key in config:
+            actual = config[key]
+            ok(actual == expected,
+               f"config default {key}={actual!r} diverges from upstream nf-core/eager 2.5.3 default {expected!r}")
+    # Explicit, documented deviations from upstream (fixture/model/port knobs).
+    documented_deviations = {
+        "fasta": "test/fixtures/reference/genome.fa",
+        "raw_reads_dir": "test/fixtures/raw",
+        "seqtype": "PE",
+        "lane": 0,
+        "out_dir": "results",  # upstream './results'
+        "run_lanemerge": False,  # explicit gate for port directory input
+        "multivcf_samples": ["S1", "S2"],  # fixture cohort selection
+        "run_endor_spy": False,  # upstream runs endorSpy unconditionally
+        "bam_input": False,  # upstream `bam=false` / null
+        "input_bam": "",
+        "bcftools_stats_source": "auto",  # port auto-source selector
+        "kraken2_db": "",
+        "malt_db": "",  # upstream single `database`
+        "sexdeterrmine_bedfile": "",  # upstream null
+        "pmdtools_reference_mask": False,  # upstream null (off)
+    }
+    for key, expected in documented_deviations.items():
+        ok(key in config and config[key] == expected,
+           f"documented deviation {key} must stay {expected!r}, got {config.get(key)!r}")
+    # Upstream defaults intentionally not exposed (fixed representation or
+    # non-applicable upstream-only knobs); document rather than silently omit.
+    upstream_not_exposed = {
+        "bam_filter_minreadlength": "port implements upstream minreadlength-0 branches only",
+        "vcf2genome_outfile": "upstream default empty; port uses {sample}.fasta",
+        "vcf2genome_header": "upstream default empty; port uses sample name",
+        "clip_adapters_list": "upstream default null (single adapter pair only)",
+    }
+    for key, reason in upstream_not_exposed.items():
+        ok(key not in config, f"unexpected unlisted upstream key {key}: {reason}")
 
 
 # ---------------------------------------------------------------------------
@@ -370,7 +591,7 @@ def plan_matrix(sb):
          ["mapdamage_rescaling"], []),
         ("pmdtools", ["run_pmdtools=true", "pmdtools_reference_mask=true",
                       "pmdtools_mask_bed=pileup.bed"],
-         ["mask_reference_for_pmdtools", "pmdtools"], []),
+         ["mask_reference_for_pmdtools", "pmdtools_masked"], ["pmdtools"]),
         ("sexdeterrmine", ["run_sexdeterrmine=true"],
          ["sexdeterrmine_prep", "sexdeterrmine"], []),
         ("mtnucratio", ["run_mtnucratio=true"], ["mtnucratio"], []),
@@ -480,7 +701,7 @@ def mapper_matrix(sb):
         sb.clean()
         overrides = [f"mapper={mapper}"]
         if mapper == "circularmapper":
-            overrides.append("circulartarget=chr1")  # fixture has chr1/chr2, no chrMT
+            overrides.append("circulartarget=chr1")  # fixture has chr1/chr2, no MT
         res, calls = sb.run(*overrides, label=f"mapper={mapper}")
         if res.returncode != 0:
             continue
@@ -521,6 +742,8 @@ def mapper_matrix(sb):
             ok("-1" not in args and "-2" not in args, "bowtie2 collapsed branch must not pass -1/-2")
             ok("--rg-id" in args and any(a.startswith("SM:S1") for a in args),
                f"bowtie2: read group metadata missing, args={args}")
+            ok("--sensitive-local" in args and "--maxins" not in args,
+               f"bowtie2 collapsed defaults must use --sensitive-local without --maxins: {args}")
             ok("results/mapping_reads/S1_R1.fastq.gz" in " ".join(args)
                and "results/mapping_reads/S1_R2.fastq.gz" not in " ".join(args),
                "bowtie2: collapsed branch must map mapping_reads R1 only")
@@ -530,18 +753,18 @@ def mapper_matrix(sb):
             cg = calls_of(calls, "circulargenerator")
             ok(len(cg) == 1, "circulargenerator not called")
             cdir = sb.path("results/reference_genome/circularmapper_index")
-            elong_fa = cdir / "reference_100.fa"
-            marker = cdir / "reference.fa_100_elongated"
+            elong_fa = cdir / "reference_500.fa"
+            marker = cdir / "reference.fa_500_elongated"
             ref_copy = cdir / "reference.fa"
             ok(elong_fa.exists() and elong_fa.read_text().startswith(">"),
-               "circulargenerator must produce the elongated FASTA reference_100.fa")
+               "circulargenerator must produce the elongated FASTA reference_500.fa (upstream default extension)")
             ok(marker.exists() and marker.stat().st_size > 0
                and "chr1" in marker.read_text(),
                "circulargenerator must keep the changed-sequence marker for realignsamfile")
             ok(ref_copy.exists() and ref_copy.read_bytes()
                == sb.path("test/fixtures/reference/genome.fa").read_bytes(),
                "circulargenerator must keep the unmodified reference.fa beside the marker for -r")
-            ok(any(c["args"][0] == "index" and "reference_100.fa" in " ".join(c["args"])
+            ok(any(c["args"][0] == "index" and "reference_500.fa" in " ".join(c["args"])
                    for c in calls_of(calls, "bwa")), "bwa index on elongated FASTA missing")
             rg = calls_of(calls, "realignsamfile")
             ok(len(rg) == 1 and "tmp.out" in rg[0]["args"], "realignsamfile not called")
@@ -559,10 +782,10 @@ def mapper_matrix(sb):
             flat = " ".join(flattened(calls))
             ok("_elongated" not in flat,
                "circularmapper must never pass the marker list to bwa/realign")
-            ok("reference_100.fa" in flat
+            ok("reference_500.fa" in flat
                and any(c["args"][0] == "aln"
                        and "results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"])
-                       and "reference_100.fa" in " ".join(c["args"])
+                       and "reference_500.fa" in " ".join(c["args"])
                        for c in calls_of(calls, "bwa")),
                "circularmapper must map mapping_reads against the elongated FASTA")
             scratch_left = [p.name for p in sb.path("results/mapping/bwa").iterdir()
@@ -678,6 +901,7 @@ def mapper_matrix(sb):
         + ">chr11 third\n" + "G" * 300 + "\n")
     sb.clean()
     res, _ = sb.run("mapper=circularmapper", "circulartarget=chr1",
+                    "circularextension=100",
                     "fasta=custom_circular_multi.fa",
                     target="circulargenerator",
                     label="circulargenerator substring multi-match")
@@ -754,6 +978,9 @@ def mapper_skipar_matrix(sb):
             args = bt[0]["args"] if bt else []
             ok("-1" in args and "-2" in args and "-U" not in args,
                f"bowtie2_noar: paired branch must use -1/-2, args={args}")
+            ok("--sensitive-local" in args and "--maxins" in args
+               and args[args.index("--maxins") + 1] == "500",
+               f"bowtie2_noar upstream defaults must use --sensitive-local --maxins 500: {args}")
             ok("results/mapping_reads/S1_R1.fastq.gz" in " ".join(args)
                and "results/mapping_reads/S1_R2.fastq.gz" in " ".join(args),
                "bowtie2_noar: wrong mapping_reads inputs")
@@ -764,7 +991,7 @@ def mapper_skipar_matrix(sb):
                "circularmapper_noar: bwa sampe missing")
             ok(any("results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"]) for c in alns)
                and any("results/mapping_reads/S1_R2.fastq.gz" in " ".join(c["args"]) for c in alns)
-               and all("reference_100.fa" in " ".join(c["args"]) for c in alns),
+               and all("reference_500.fa" in " ".join(c["args"]) for c in alns),
                "circularmapper_noar: must map mapping_reads R1/R2 against elongated FASTA")
             ok(read_lines(mapped)[0].startswith("REALIGNED|"), "circularmapper_noar: mapped content wrong")
         ok(has_call(calls, "samtools", "flagstat", "results/mapping/bwa/S1_PE.mapped.bam"),
@@ -1246,7 +1473,7 @@ def config_value_guards(sb):
               if c["args"] and c["args"][0] == "mpileup"]
         pos = mpileup_positional(mp[0]["args"]) if mp else []
         ok(len(mp) == 1
-           and pos == [str(sb.path("results/deduplication/S1/S1_rmdup.bam"))],
+           and pos == [str(sb.path("results/deduplication/S1/S1_rmdup.bam").resolve())],
            f"pileupcaller mpileup positional args must be exactly the BAM: {pos}")
         ok(not any("reference.fa" in a for a in pos),
            f"pileupcaller must never pass reference.fa/.fai as BAM positionals: {pos}")
@@ -1286,7 +1513,7 @@ def config_value_guards(sb):
                     expect=1, label="angsd unsupported glformat=2")
     ok("unsupported angsd_glformat '2'" in res.stdout
        and ".beagle.gz" in res.stdout
-       and "angsd_glformat=1 or 4" in res.stdout,
+       and "binary/text (1 or 4)" in res.stdout,
        f"angsd_glformat=2 must fail fast with a clear beagle/glf error: {res.stdout[-800:]}")
 
     # Fail-closed BAM validation: when samtools quickcheck rejects the BAM,
@@ -1337,6 +1564,10 @@ def hostremoval_and_failure(sb):
         ok("results/read_input/S1_R1.fastq.gz" in joined
            and "results/read_input/S1_R2.fastq.gz" in joined,
            f"hostremoval: must use canonical read_input pair: {joined}")
+        ok("-m remove" in joined,
+           f"hostremoval must use upstream default mode 'remove': {joined}")
+        ok("-merged" in joined,
+           f"hostremoval default collapsed path must pass upstream -merged: {joined}")
         ok(sb.path("results/hostremoved_fastq/S1.mapped.hostremoved.fwd.fq.gz").exists()
            and sb.path("results/hostremoved_fastq/S1.mapped.hostremoved.rev.fq.gz").exists(),
            "hostremoval outputs missing")
@@ -1394,6 +1625,12 @@ def genotyping_branches_executed(sb):
         mv = calls_of(calls, "multivcfanalyzer")
         ok(len(mv) == 1 and mv[0]["cwd"].endswith("results/multivcfanalyzer"),
            f"multivcfanalyzer must run in results/multivcfanalyzer: {mv}")
+        margs = mv[0]["args"] if mv else []
+        ok(
+            all(x in margs for x in ("NA", "F", "30", "5", "0.9"))
+            and margs.count("NA") >= 3 and "0.9" in margs,
+            f"multivcfanalyzer upstream defaults must pass NA placeholders/F/30/5/0.9: {margs}",
+        )
         mtab = sb.path("results/multivcfanalyzer/snpTable.tsv.gz")
         ok(mtab.exists(), "multivcfanalyzer snpTable.tsv.gz missing")
         if mtab.exists():
@@ -1407,6 +1644,15 @@ def genotyping_branches_executed(sb):
         ok(len(v2g) == 2
            and all(c["cwd"].endswith("results/consensus_sequence") for c in v2g),
            f"vcf2genome must run per sample in consensus_sequence: {v2g}")
+        ok(
+            v2g and "-minfreq" in v2g[0]["args"]
+            and v2g[0]["args"][v2g[0]["args"].index("-minfreq") + 1] == "0.8"
+            and "-minc" in v2g[0]["args"]
+            and v2g[0]["args"][v2g[0]["args"].index("-minc") + 1] == "5"
+            and "-minq" in v2g[0]["args"]
+            and v2g[0]["args"][v2g[0]["args"].index("-minq") + 1] == "30",
+            f"vcf2genome upstream defaults minc/minq/minfreq wrong: {v2g[0]['args'] if v2g else []}",
+        )
         pf = [c for c in calls_of(calls, "picard")
               if "AddOrReplaceReadGroups" in c["args"]]
         ok(len(pf) == 2, f"picard AddOrReplaceReadGroups call count {len(pf)}")
@@ -1441,6 +1687,12 @@ def genotyping_branches_executed(sb):
         ok(len(ak) == 1 and ak[0]["cwd"].endswith("results/genotyping")
            and "eager-angsd-S1." in bamarg and bamarg.endswith("S1.bam.filelist"),
            f"angsd must run in results/genotyping with per-sample scratch filelist: {ak}")
+        aargs = ak[0]["args"] if ak else []
+        ok(
+            "-GL" in aargs and aargs[aargs.index("-GL") + 1] == "1"
+            and "-doGlF" in aargs and aargs[aargs.index("-doGlF") + 1] == "1",
+            f"angsd defaults must translate samtools/binary to -GL 1 -doGlF 1: {aargs}",
+        )
 
     # multi-sample ANGSD: per-sample filelists isolated under parallel execution
     sb.clean()
@@ -1477,6 +1729,13 @@ def genotyping_branches_executed(sb):
            "genotyping_hc VCF missing/wrong")
         ok(any("HaplotypeCaller" in c["args"] for c in calls_of(calls, "gatk")),
            "gatk HaplotypeCaller not invoked")
+        hc_args = next((c["args"] for c in calls_of(calls, "gatk")
+                        if "HaplotypeCaller" in c["args"]), [])
+        ok(
+            "--emit-ref-confidence" in hc_args
+            and hc_args[hc_args.index("--emit-ref-confidence") + 1] == "GVCF",
+            f"genotyping_hc upstream default must pass --emit-ref-confidence GVCF: {hc_args}",
+        )
         ok(bool(calls_of(calls, "bgzip")), "bgzip not invoked by genotyping_hc")
 
     # genotyping_freebayes output path/content
@@ -1488,6 +1747,13 @@ def genotyping_branches_executed(sb):
         ok(vcf.exists() and read_text_any(vcf).startswith("VCF|FREEBAYES"),
            "genotyping_freebayes VCF missing/wrong")
         ok(len(calls_of(calls, "freebayes")) == 1, "freebayes call count wrong")
+        fb_args = calls_of(calls, "freebayes")[0]["args"] if calls_of(calls, "freebayes") else []
+        ok(
+            "-p" in fb_args and fb_args[fb_args.index("-p") + 1] == "2"
+            and "-C" in fb_args and fb_args[fb_args.index("-C") + 1] == "1"
+            and "-g" not in fb_args,
+            f"genotyping_freebayes upstream defaults must be p=2 C=1 g=0: {fb_args}",
+        )
 
 
 def post_ar_and_filter_executed(sb):
@@ -1503,6 +1769,9 @@ def post_ar_and_filter_executed(sb):
         args = fp[0]["args"] if fp else []
         ok("--in1" in args and "--in2" not in args,
            f"post_ar collapsed: expected single --in1, args={args}")
+        ok("--trim_front1" in args and args[args.index("--trim_front1") + 1] == "7"
+           and "--trim_tail1" in args and args[args.index("--trim_tail1") + 1] == "7",
+           f"post_ar collapsed defaults must trim 7/7: {args}")
         ok(args[args.index("--in1") + 1].endswith("pe.combined.fq.gz"),
            "post_ar collapsed: wrong input")
         ok(sb.path("results/post_ar_fastq_trimmed/S1_L0_R1_postartrimmed.fq.gz").exists(),
@@ -1649,7 +1918,7 @@ def post_ar_and_filter_executed(sb):
         pos = mpileup_positional(mp[0]["args"]) if mp else []
         ok(mp and "reference.fa" in " ".join(mp[0]["args"]),
            f"pileupcaller mpileup must use the reference: {flattened(mp)}")
-        ok(pos == [str(sb.path("results/deduplication/S1/S1_rmdup.bam"))],
+        ok(pos == [str(sb.path("results/deduplication/S1/S1_rmdup.bam").resolve())],
            f"pileupcaller BAM-mode positionals must be exactly the BAM: {pos}")
         ok(not any("reference.fa" in a for a in pos),
            f"pileupcaller BAM mode must never pass reference files as BAMs: {pos}")

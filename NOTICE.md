@@ -29,5 +29,8 @@ Source form must be retained.)
 
 Bundled upstream assets kept under their MIT license: scripts/parse_snp_cov.py
 (copyright Thiseas C. Lamnidis), scripts/kraken_parse.py, scripts/merge_kraken_res.py,
-assets/multiqc_config.yaml, assets/nf-core_eager_logo_outline_drop.png.
+scripts/print_x_contamination.py (copyright Thiseas C. Lamnidis),
+assets/multiqc_config.yaml, assets/nf-core_eager_logo_outline_drop.png,
+and assets/angsd_resources/HapMapChrX.gz (upstream angsd 0.931 reference
+resource shipped by nf-core/eager; see assets/angsd_resources/README).
 ---------------------------------------------------------------------
