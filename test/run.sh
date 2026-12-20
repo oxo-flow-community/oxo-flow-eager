@@ -109,4 +109,7 @@ rm -rf results .oxo-flow logs
 echo "==> executed branch/contract tests (engine + deterministic boundary stubs)"
 python3 test/test_branches.py --engine "$OXO"
 
+echo "==> executed G3 audit regression tests (abspaths, scratch, fake-green branches)"
+python3 test/test_audit_g3.py --engine "$OXO"
+
 echo "PASS"

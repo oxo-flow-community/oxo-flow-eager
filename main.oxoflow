@@ -104,7 +104,7 @@ preseq_terms = 100
 damage_calculation_tool = "damageprofiler"
 damageprofiler_length = 100
 damageprofiler_threshold = 15
-damageprofiler_yaxis = "0.30"
+damageprofiler_yaxis = 0.30
 # --- genotyping (pileupCaller branch) ---
 run_genotyping = false
 genotyping_tool = ""
@@ -133,84 +133,95 @@ input_bam = ""
 # references (CSI index).
 run_convertinputbam = false
 hostremoval_input_fastq = false
-hostremoval_mode = "mapped"
+hostremoval_mode = "remove"
 run_bam_filtering = false
 bam_unmapped_type = "discard"
 bam_mapping_quality_threshold = 0
 run_endor_spy = false
 run_bedtools_coverage = false
 anno_file = ""
-anno_file_is_unsorted_neg = "-sorted"
+anno_file_is_unsorted = false
 run_post_ar_trimming = false
-post_ar_trim_front = 0
-post_ar_trim_tail = 0
-post_ar_trim_front2 = 0
-post_ar_trim_tail2 = 0
+post_ar_trim_front = 7
+post_ar_trim_tail = 7
+post_ar_trim_front2 = 7
+post_ar_trim_tail2 = 7
 run_trim_bam = false
-bamutils_clip_double_stranded_none_udg_left = 1
-bamutils_clip_double_stranded_none_udg_right = 1
-bamutils_softclip_arg = ""
-bt2_preset = ""
-circularextension = 100
-circulartarget = "chrMT"
-circularfilter_arg = ""
+bamutils_clip_double_stranded_none_udg_left = 0
+bamutils_clip_double_stranded_none_udg_right = 0
+bamutils_softclip = false
+# Upstream bowtie2 defaults (local + sensitive; Cahill 2018 / Poullet 2020).
+bt2_alignmode = "local"
+bt2_sensitivity = "sensitive"
+bt2n = 0
+bt2l = 0
+bt2_trim5 = 0
+bt2_trim3 = 0
+bt2_maxins = 500
+circularextension = 500
+circulartarget = "MT"
+circularfilter = false
 gatk_call_conf = 30
 gatk_ploidy = 2
 gatk_downsample = 250
 gatk_ug_genotype_model = "SNP"
 gatk_ug_out_mode = "EMIT_VARIANTS_ONLY"
-gatk_ug_defaultbasequalities_arg = ""
+gatk_ug_defaultbasequalities = ""
 gatk_hc_out_mode = "EMIT_VARIANTS_ONLY"
-gatk_hc_emitrefconf = "NONE"
-freebayes_p = 1
-freebayes_C = 2
-freebayes_g_arg = ""
-angsd_glmodel = "1"
-# Only "1" (binary GLF) and "4" (text GLF) are wired: both make real
-# ANGSD write the declared {sample}.angsd.glf.gz; other formats fail fast.
-angsd_glformat = "4"
-angsd_majorminor_arg = ""
-angsd_fasta_arg = ""
-run_bcftools_stats = false
-bcftools_stats_source = "haplotypecaller"
+gatk_hc_emitrefconf = "GVCF"
+freebayes_p = 2
+freebayes_C = 1
+freebayes_g = 0
+# Upstream names (samtools|gatk|soapsnp|syk); numeric 1-4 also accepted.
+angsd_glmodel = "samtools"
+# Upstream names (binary|text); numeric 1/4 also accepted. Only binary/text
+# (and numeric 1/4) write the declared {sample}.angsd.glf.gz; beagle fails fast.
+angsd_glformat = "binary"
+angsd_createfasta = false
+angsd_fastamethod = "random"
+run_bcftools_stats = true
+# auto derives the VCF source from genotyping_tool (upstream consumes the
+# UG/HC/FreeBayes channel); an explicit unifiedgenotyper|haplotypecaller|
+# freebayes value overrides it.
+bcftools_stats_source = "auto"
 run_vcf2genome = false
 vcf2genome_minc = 5
-vcf2genome_minfreq = 0.5
+vcf2genome_minfreq = 0.8
 vcf2genome_minq = 30
 run_multivcfanalyzer = false
 # Cohort samples consumed by MultiVCFAnalyzer (expand_inputs over UG VCFs);
 # override when running a different selected cohort.
 multivcf_samples = ["S1", "S2"]
-snp_eff_results = ""
-reference_gff_annotations = ""
-reference_gff_exclude = ""
-write_allele_frequencies_arg = "F"
-min_genotype_quality = 0
-min_base_coverage = 0
-min_allele_freq_hom = 0.8
-min_allele_freq_het = 0.2
+snp_eff_results = "NA"
+reference_gff_annotations = "NA"
+reference_gff_exclude = "NA"
+write_allele_frequencies = false
+min_genotype_quality = 30
+min_base_coverage = 5
+min_allele_freq_hom = 0.9
+min_allele_freq_het = 0.9
 run_sexdeterrmine = false
 sexdeterrmine_prep_s = 1000000
 sexdeterrmine_s = 1000000
 run_mtnucratio = false
 mtnucratio_header = "MT"
 run_nuclear_contamination = false
-nuclear_contamination_header = ""
-mapdamage_singlestranded_arg = ""
-mapdamage_downsample_arg = ""
-mapdamage_yaxis = 0.25
+contamination_chrom_name = "X"
+# mapDamage: upstream single_stranded below drives --single-stranded; this
+# is the default off (0) downsample count from nextflow.config.
+mapdamage_downsample = 0
+mapdamage_yaxis = 0.30
 run_mapdamage_rescaling = false
 rescale_seqlength = 12
-rescale_length_5p_arg = ""
-rescale_length_3p_arg = ""
+rescale_length_5p = 0
+rescale_length_3p = 0
 run_pmdtools = false
 pmdtools_reference_mask = false
 pmdtools_mask_bed = ""
 pmdtools_threshold = 3
 pmdtools_range = 10
-pmdtools_max_reads = 1000000
-pmdtools_treatment_arg = "--UDGminus"
-pmdtools_platypus_arg = ""
+pmdtools_max_reads = 10000
+pmdtools_platypus = false
 run_metagenomic_screening = false
 metagenomic_tool = ""
 kraken2_db = ""
@@ -369,10 +380,16 @@ if [ "{config.single_end}" = "true" ]; then
   exit 1
 fi
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/read_input
 rm -f results/read_input/{sample}_R1.fastq.gz results/read_input/{sample}_R2.fastq.gz
-cp "$ROOT/{input[0]}" results/read_input/{sample}_R1.fastq.gz
-cp "$ROOT/{input[1]}" results/read_input/{sample}_R2.fastq.gz
+cp "$(rootpath "{input[0]}")" results/read_input/{sample}_R1.fastq.gz
+cp "$(rootpath "{input[1]}")" results/read_input/{sample}_R2.fastq.gz
 '''
 tags = ["fastq", "input"]
 
@@ -400,10 +417,16 @@ if [ "{config.single_end}" = "true" ]; then
   exit 1
 fi
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/read_input
 rm -f results/read_input/{sample}_R1.fastq.gz results/read_input/{sample}_R2.fastq.gz
-cp "$ROOT/{input[0]}" results/read_input/{sample}_R1.fastq.gz
-cp "$ROOT/{input[1]}" results/read_input/{sample}_R2.fastq.gz
+cp "$(rootpath "{input[0]}")" results/read_input/{sample}_R1.fastq.gz
+cp "$(rootpath "{input[1]}")" results/read_input/{sample}_R2.fastq.gz
 '''
 tags = ["fastq", "input", "merge"]
 
@@ -431,10 +454,16 @@ if [ "{config.single_end}" = "true" ]; then
   exit 1
 fi
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/read_input
 rm -f results/read_input/{sample}_R1.fastq.gz results/read_input/{sample}_R2.fastq.gz
-cp "$ROOT/{input[0]}" results/read_input/{sample}_R1.fastq.gz
-cp "$ROOT/{input[1]}" results/read_input/{sample}_R2.fastq.gz
+cp "$(rootpath "{input[0]}")" results/read_input/{sample}_R1.fastq.gz
+cp "$(rootpath "{input[1]}")" results/read_input/{sample}_R2.fastq.gz
 '''
 tags = ["fastq", "input", "bam"]
 
@@ -467,6 +496,12 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/fastqc/input_fastq
 cd results/fastqc/input_fastq
 rm -f {sample}_R1_fastqc.zip {sample}_R1_fastqc.html {sample}_R2_fastqc.zip {sample}_R2_fastqc.html \
@@ -475,7 +510,7 @@ rm -f {sample}_R1_fastqc.zip {sample}_R1_fastqc.html {sample}_R2_fastqc.zip {sam
 # The nfcore/eager container's fastqc writes next to the INPUT by default,
 # not to the CWD — the explicit -o pins the outputs here (live-run evidence:
 # "Can't rename 'S1_R1_fastqc.zip' … No such file or directory").
-fastqc -t {threads} -q -o . "$ROOT/{input[0]}" "$ROOT/{input[1]}"
+fastqc -t {threads} -q -o . "$(rootpath "{input[0]}")" "$(rootpath "{input[1]}")"
 rename 's/^{sample}_R1_fastqc\.zip$/{sample}_R1_raw_fastqc.zip/' {sample}_R1_fastqc.zip
 rename 's/^{sample}_R1_fastqc\.html$/{sample}_R1_raw_fastqc.html/' {sample}_R1_fastqc.html
 rename 's/^{sample}_R2_fastqc\.zip$/{sample}_R2_raw_fastqc.zip/' {sample}_R2_fastqc.zip
@@ -514,10 +549,16 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/FastP
 cd results/FastP
 rm -f "{sample}_R1.pG.fq.gz" "{sample}_R2.pG.fq.gz" "{sample}_L{config.lane}_polyg_fastp.json"
-fastp --in1 "$ROOT/{input[0]}" --in2 "$ROOT/{input[1]}" --out1 "{sample}_R1.pG.fq.gz" --out2 "{sample}_R2.pG.fq.gz" -A -g --poly_g_min_len "{config.complexity_filter_poly_g_min}" -Q -L -w {threads} --json "{sample}_L{config.lane}_polyg_fastp.json"
+fastp --in1 "$(rootpath "{input[0]}")" --in2 "$(rootpath "{input[1]}")" --out1 "{sample}_R1.pG.fq.gz" --out2 "{sample}_R2.pG.fq.gz" -A -g --poly_g_min_len "{config.complexity_filter_poly_g_min}" -Q -L -w {threads} --json "{sample}_L{config.lane}_polyg_fastp.json"
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -547,10 +588,16 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/pre_ar_reads
 rm -f results/pre_ar_reads/{sample}_R1.fastq.gz results/pre_ar_reads/{sample}_R2.fastq.gz
-cp "$ROOT/{input[0]}" results/pre_ar_reads/{sample}_R1.fastq.gz
-cp "$ROOT/{input[1]}" results/pre_ar_reads/{sample}_R2.fastq.gz
+cp "$(rootpath "{input[0]}")" results/pre_ar_reads/{sample}_R1.fastq.gz
+cp "$(rootpath "{input[1]}")" results/pre_ar_reads/{sample}_R2.fastq.gz
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -574,10 +621,16 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/pre_ar_reads
 rm -f results/pre_ar_reads/{sample}_R1.fastq.gz results/pre_ar_reads/{sample}_R2.fastq.gz
-cp "$ROOT/{input[0]}" results/pre_ar_reads/{sample}_R1.fastq.gz
-cp "$ROOT/{input[1]}" results/pre_ar_reads/{sample}_R2.fastq.gz
+cp "$(rootpath "{input[0]}")" results/pre_ar_reads/{sample}_R1.fastq.gz
+cp "$(rootpath "{input[1]}")" results/pre_ar_reads/{sample}_R2.fastq.gz
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -673,12 +726,18 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 if [ "{config.skip_collapse}" = "true" ]; then
   echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port (it changes AdapterRemoval output to a paired-end pair; use skip_adapterremoval=true to map paired-end reads instead)." >&2
   exit 1
 fi
-R1="$ROOT/{input[0]}"
-R2="$ROOT/{input[1]}"
+R1="$(rootpath "{input[0]}")"
+R2="$(rootpath "{input[1]}")"
 BASE={sample}_R1_L{config.lane}.pe
 mkdir -p results/adapterremoval/output
 cd results/adapterremoval
@@ -746,9 +805,15 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/mapping_reads
 rm -f results/mapping_reads/{sample}_R1.fastq.gz results/mapping_reads/{sample}_R2.fastq.gz
-cp "$ROOT/{input[0]}" results/mapping_reads/{sample}_R1.fastq.gz
+cp "$(rootpath "{input[0]}")" results/mapping_reads/{sample}_R1.fastq.gz
 : > results/mapping_reads/{sample}_R2.fastq.gz
 '''
 tags = ["fastq", "preprocessing"]
@@ -770,9 +835,15 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/mapping_reads
 rm -f results/mapping_reads/{sample}_R1.fastq.gz results/mapping_reads/{sample}_R2.fastq.gz
-cp "$ROOT/{input[0]}" results/mapping_reads/{sample}_R1.fastq.gz
+cp "$(rootpath "{input[0]}")" results/mapping_reads/{sample}_R1.fastq.gz
 : > results/mapping_reads/{sample}_R2.fastq.gz
 '''
 tags = ["fastq", "preprocessing"]
@@ -797,10 +868,16 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/mapping_reads
 rm -f results/mapping_reads/{sample}_R1.fastq.gz results/mapping_reads/{sample}_R2.fastq.gz
-cp "$ROOT/{input[0]}" results/mapping_reads/{sample}_R1.fastq.gz
-cp "$ROOT/{input[1]}" results/mapping_reads/{sample}_R2.fastq.gz
+cp "$(rootpath "{input[0]}")" results/mapping_reads/{sample}_R1.fastq.gz
+cp "$(rootpath "{input[1]}")" results/mapping_reads/{sample}_R2.fastq.gz
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -824,10 +901,16 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/mapping_reads
 rm -f results/mapping_reads/{sample}_R1.fastq.gz results/mapping_reads/{sample}_R2.fastq.gz
-cp "$ROOT/{input[0]}" results/mapping_reads/{sample}_R1.fastq.gz
-cp "$ROOT/{input[1]}" results/mapping_reads/{sample}_R2.fastq.gz
+cp "$(rootpath "{input[0]}")" results/mapping_reads/{sample}_R1.fastq.gz
+cp "$(rootpath "{input[1]}")" results/mapping_reads/{sample}_R2.fastq.gz
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -855,12 +938,18 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/fastqc/after_clipping/zips
 cd results/fastqc/after_clipping
 rm -f {sample}_R1_fastqc.zip {sample}_R1_fastqc.html \
       "{sample}_R1_L{config.lane}.pe.combined_fastqc.html" \
       "zips/{sample}_R1_L{config.lane}.pe.combined_fastqc.zip"
-fastqc -t {threads} -q -o . "$ROOT/{input[0]}"
+fastqc -t {threads} -q -o . "$(rootpath "{input[0]}")"
 mv {sample}_R1_fastqc.zip "zips/{sample}_R1_L{config.lane}.pe.combined_fastqc.zip"
 mv {sample}_R1_fastqc.html "{sample}_R1_L{config.lane}.pe.combined_fastqc.html"
 '''
@@ -893,6 +982,12 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 if [ "{config.skip_collapse}" = "true" ]; then
   echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port." >&2
   exit 1
@@ -902,14 +997,14 @@ if [ "$SORT_THREADS" -lt 1 ]; then SORT_THREADS=1; fi
 mkdir -p results/mapping/bwa
 cd results/mapping/bwa
 rm -f {sample}_PE.mapped.bam {sample}_PE.mapped.bam.bai {sample}.sai {sample}.r1.sai {sample}.r2.sai
-REF="$ROOT/{input[2]}"
+REF="$(rootpath "{input[2]}")"
 if [ "{config.skip_adapterremoval}" = "true" ]; then
-  bwa aln -t {threads} "$REF" "$ROOT/{input[0]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -o {config.bwaalno} -f {sample}.r1.sai
-  bwa aln -t {threads} "$REF" "$ROOT/{input[1]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -o {config.bwaalno} -f {sample}.r2.sai
-  bwa sampe -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$REF" {sample}.r1.sai {sample}.r2.sai "$ROOT/{input[0]}" "$ROOT/{input[1]}" | samtools sort -@ "$SORT_THREADS" -O bam - > {sample}_PE.mapped.bam
+  bwa aln -t {threads} "$REF" "$(rootpath "{input[0]}")" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -o {config.bwaalno} -f {sample}.r1.sai
+  bwa aln -t {threads} "$REF" "$(rootpath "{input[1]}")" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -o {config.bwaalno} -f {sample}.r2.sai
+  bwa sampe -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$REF" {sample}.r1.sai {sample}.r2.sai "$(rootpath "{input[0]}")" "$(rootpath "{input[1]}")" | samtools sort -@ "$SORT_THREADS" -O bam - > {sample}_PE.mapped.bam
 else
-  bwa aln -t {threads} "$REF" "$ROOT/{input[0]}" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -o {config.bwaalno} -f {sample}.sai
-  bwa samse -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$REF" {sample}.sai "$ROOT/{input[0]}" | samtools sort -@ "$SORT_THREADS" -O bam - > {sample}_PE.mapped.bam
+  bwa aln -t {threads} "$REF" "$(rootpath "{input[0]}")" -n {config.bwaalnn} -l {config.bwaalnl} -k {config.bwaalnk} -o {config.bwaalno} -f {sample}.sai
+  bwa samse -r "@RG\\tID:ILLUMINA-{sample}_{sample}\\tSM:{sample}\\tLB:{sample}\\tPL:illumina\\tPU:ILLUMINA-{sample}-{config.seqtype}" "$REF" {sample}.sai "$(rootpath "{input[0]}")" | samtools sort -@ "$SORT_THREADS" -O bam - > {sample}_PE.mapped.bam
 fi
 if [ "{config.large_ref}" = "true" ]; then
   samtools index -c {sample}_PE.mapped.bam {sample}_PE.mapped.bam.bai
@@ -936,10 +1031,16 @@ output = ["results/samtools/stats/{sample}_flagstat.stats"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/samtools/stats
 cd results/samtools/stats
 rm -f {sample}_flagstat.stats
-samtools flagstat "$ROOT/{input[0]}" > {sample}_flagstat.stats
+samtools flagstat "$(rootpath "{input[0]}")" > {sample}_flagstat.stats
 '''
 tags = ["qc", "bam"]
 
@@ -968,10 +1069,16 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/deduplication/{sample}
 cd results/deduplication/{sample}
 rm -f {sample}_rmdup.bam {sample}_rmdup.bam.bai {sample}_rmdup.metrics
-picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m MarkDuplicates INPUT="$ROOT/{input[0]}" OUTPUT={sample}_rmdup.bam REMOVE_DUPLICATES=TRUE AS=TRUE METRICS_FILE="{sample}_rmdup.metrics" VALIDATION_STRINGENCY=SILENT
+picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m MarkDuplicates INPUT="$(rootpath "{input[0]}")" OUTPUT={sample}_rmdup.bam REMOVE_DUPLICATES=TRUE AS=TRUE METRICS_FILE="{sample}_rmdup.metrics" VALIDATION_STRINGENCY=SILENT
 if [ "{config.large_ref}" = "true" ]; then
   samtools index -c {sample}_rmdup.bam {sample}_rmdup.bam.bai
 else
@@ -998,10 +1105,16 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/deduplication/{sample}
 cd results/deduplication/{sample}
 rm -f {sample}_rmdup.bam {sample}_rmdup.bam.bai {sample}_rmdup.metrics
-picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m MarkDuplicates INPUT="$ROOT/{input[0]}" OUTPUT={sample}_rmdup.bam REMOVE_DUPLICATES=TRUE AS=TRUE METRICS_FILE="{sample}_rmdup.metrics" VALIDATION_STRINGENCY=SILENT
+picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m MarkDuplicates INPUT="$(rootpath "{input[0]}")" OUTPUT={sample}_rmdup.bam REMOVE_DUPLICATES=TRUE AS=TRUE METRICS_FILE="{sample}_rmdup.metrics" VALIDATION_STRINGENCY=SILENT
 if [ "{config.large_ref}" = "true" ]; then
   samtools index -c {sample}_rmdup.bam {sample}_rmdup.bam.bai
 else
@@ -1037,12 +1150,18 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/deduplication/{sample}
 cd results/deduplication/{sample}
 rm -f {sample}.bam {sample}_rmdup.bam {sample}_rmdup.bam.bai {sample}.hist {sample}.dedup.json *.log dedup.log
 TREAT_MERGED=""
 if [ "{config.dedup_all_merged}" = "true" ]; then TREAT_MERGED="-m"; fi
-cp "$ROOT/{input[0]}" {sample}.bam
+cp "$(rootpath "{input[0]}")" {sample}.bam
 dedup -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -i {sample}.bam $TREAT_MERGED -o . -u
 mv *.log dedup.log
 samtools sort -@ {threads} "{sample}"_rmdup.bam -o "{sample}"_rmdup.bam
@@ -1073,12 +1192,18 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/deduplication/{sample}
 cd results/deduplication/{sample}
 rm -f {sample}.bam {sample}_rmdup.bam {sample}_rmdup.bam.bai {sample}.hist {sample}.dedup.json *.log dedup.log
 TREAT_MERGED=""
 if [ "{config.dedup_all_merged}" = "true" ]; then TREAT_MERGED="-m"; fi
-cp "$ROOT/{input[0]}" {sample}.bam
+cp "$(rootpath "{input[0]}")" {sample}.bam
 dedup -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -i {sample}.bam $TREAT_MERGED -o . -u
 mv *.log dedup.log
 samtools sort -@ {threads} "{sample}"_rmdup.bam -o "{sample}"_rmdup.bam
@@ -1114,10 +1239,16 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/deduplication/{sample}
 cd results/deduplication/{sample}
 rm -f {sample}_rmdup.bam {sample}_rmdup.bam.bai
-cp "$ROOT/{input[0]}" {sample}_rmdup.bam
+cp "$(rootpath "{input[0]}")" {sample}_rmdup.bam
 if [ "{config.large_ref}" = "true" ]; then
   samtools index -c {sample}_rmdup.bam {sample}_rmdup.bam.bai
 else
@@ -1143,10 +1274,16 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/deduplication/{sample}
 cd results/deduplication/{sample}
 rm -f {sample}_rmdup.bam {sample}_rmdup.bam.bai
-cp "$ROOT/{input[0]}" {sample}_rmdup.bam
+cp "$(rootpath "{input[0]}")" {sample}_rmdup.bam
 if [ "{config.large_ref}" = "true" ]; then
   samtools index -c {sample}_rmdup.bam {sample}_rmdup.bam.bai
 else
@@ -1177,6 +1314,12 @@ output = ["results/preseq/{sample}_PE.mapped.preseq"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 if [ "{config.skip_collapse}" = "true" ]; then
   echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port." >&2
   exit 1
@@ -1191,7 +1334,7 @@ mkdir -p results/preseq
 cd results/preseq
 rm -f {sample}_PE.mapped.preseq
 # shellcheck disable=SC2086
-preseq "$MODE" -s {config.preseq_step_size} -o {sample}_PE.mapped.preseq -B "$ROOT/{input[0]}" $EXTRA
+preseq "$MODE" -s {config.preseq_step_size} -o {sample}_PE.mapped.preseq -B "$(rootpath "{input[0]}")" $EXTRA
 '''
 tags = ["qc", "complexity"]
 
@@ -1209,6 +1352,12 @@ output = ["results/preseq/{sample}_PE.mapped.preseq"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 if [ "{config.skip_collapse}" = "true" ]; then
   echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port." >&2
   exit 1
@@ -1223,7 +1372,7 @@ mkdir -p results/preseq
 cd results/preseq
 rm -f {sample}_PE.mapped.preseq
 # shellcheck disable=SC2086
-preseq "$MODE" -s {config.preseq_step_size} -o {sample}_PE.mapped.preseq -B "$ROOT/{input[0]}" $EXTRA
+preseq "$MODE" -s {config.preseq_step_size} -o {sample}_PE.mapped.preseq -B "$(rootpath "{input[0]}")" $EXTRA
 '''
 tags = ["qc", "complexity"]
 
@@ -1241,6 +1390,12 @@ output = ["results/preseq/{sample}_PE.mapped.preseq"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 if [ "{config.skip_collapse}" = "true" ]; then
   echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port." >&2
   exit 1
@@ -1255,7 +1410,7 @@ mkdir -p results/preseq
 cd results/preseq
 rm -f {sample}_PE.mapped.preseq
 # shellcheck disable=SC2086
-preseq "$MODE" -s {config.preseq_step_size} -o {sample}_PE.mapped.preseq -H "$ROOT/{input[0]}" $EXTRA
+preseq "$MODE" -s {config.preseq_step_size} -o {sample}_PE.mapped.preseq -H "$(rootpath "{input[0]}")" $EXTRA
 '''
 tags = ["qc", "complexity"]
 
@@ -1291,10 +1446,16 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/damageprofiler
 cd results/damageprofiler
 rm -rf "{sample}_rmdup"
-damageprofiler -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -i "$ROOT/{input[0]}" -r "$ROOT/{input[1]}" -l {config.damageprofiler_length} -t {config.damageprofiler_threshold} -o . -yaxis_damageplot {config.damageprofiler_yaxis}
+damageprofiler -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -i "$(rootpath "{input[0]}")" -r "$(rootpath "{input[1]}")" -l {config.damageprofiler_length} -t {config.damageprofiler_threshold} -o . -yaxis_damageplot {config.damageprofiler_yaxis}
 '''
 tags = ["qc", "ancient-dna"]
 
@@ -1321,10 +1482,16 @@ output = ["results/qualimap/{sample}_rmdup_bamqc/qualimapReport.html"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/qualimap
 cd results/qualimap
 rm -rf "{sample}_rmdup_bamqc"
-qualimap bamqc -bam "$ROOT/{input[0]}" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" --java-mem-size=$(( {effective_memory_mb} * 3 / 4 ))M
+qualimap bamqc -bam "$(rootpath "{input[0]}")" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" --java-mem-size=$(( {effective_memory_mb} * 3 / 4 ))M
 '''
 tags = ["qc", "bam"]
 
@@ -1368,6 +1535,12 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 if [ "{config.genotyping_source}" != "raw" ]; then
   echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
   exit 1
@@ -1387,10 +1560,10 @@ case "{config.pileupcaller_transitions_mode}" in
   TransitionsMissing) TRANSITIONS="--transitionsMissing" ;;
   *) echo "[oxo-flow-eager] error: unsupported pileupcaller_transitions_mode '{config.pileupcaller_transitions_mode}' (supported: AllSites, SkipTransitions, TransitionsMissing)." >&2; exit 1 ;;
 esac
-BED_ARGS=""
-SNP_ARGS=""
-if [ -n "{config.pileupcaller_bedfile}" ]; then BED_ARGS="-l $ROOT/{config.pileupcaller_bedfile}"; fi
-if [ -n "{config.pileupcaller_snpfile}" ]; then SNP_ARGS="-f $ROOT/{config.pileupcaller_snpfile}"; fi
+BED_ARGS=()
+SNP_ARGS=()
+if [ -n "{config.pileupcaller_bedfile}" ]; then BED_ARGS=(-l "$(rootpath "{config.pileupcaller_bedfile}")"); fi
+if [ -n "{config.pileupcaller_snpfile}" ]; then SNP_ARGS=(-f "$(rootpath "{config.pileupcaller_snpfile}")"); fi
 # {input} contains BOTH the declared reference inputs and the expand_inputs
 # BAM list. Separate them explicitly: only *.bam positionals may reach
 # samtools mpileup; the reference is passed only via -f. Fail closed on any
@@ -1399,11 +1572,11 @@ BAMS=()
 for f in {input}; do
   case "$f" in
     *.bam)
-      if [ ! -s "$ROOT/$f" ]; then
+      if [ ! -s "$(rootpath "$f")" ]; then
         echo "[oxo-flow-eager] error: missing/empty BAM input '$f' for pileupCaller." >&2
         exit 1
       fi
-      BAMS+=("$ROOT/$f")
+      BAMS+=("$(rootpath "$f")")
       ;;
     results/reference_genome/fasta_index/reference.fa|results/reference_genome/fasta_index/reference.fa.fai)
       ;;
@@ -1432,7 +1605,7 @@ mkdir -p results/genotyping
 cd results/genotyping
 rm -f pileupcaller.double.snp pileupcaller.double.geno pileupcaller.double.ind
 # shellcheck disable=SC2086
-samtools mpileup -B --ignore-RG -q {config.pileupcaller_min_map_quality} -Q {config.pileupcaller_min_base_quality} $BED_ARGS -f "$REF_FASTA" "${BAMS[@]}" | pileupCaller --{config.pileupcaller_method} $TRANSITIONS --sampleNames {config.samples_list} $SNP_ARGS -e pileupcaller.double
+samtools mpileup -B --ignore-RG -q {config.pileupcaller_min_map_quality} -Q {config.pileupcaller_min_base_quality} ${BED_ARGS[@]+"${BED_ARGS[@]}"} -f "$REF_FASTA" "${BAMS[@]}" | pileupCaller --{config.pileupcaller_method} $TRANSITIONS --sampleNames {config.samples_list} ${SNP_ARGS[@]+"${SNP_ARGS[@]}"} -e pileupcaller.double
 '''
 tags = ["genotyping"]
 
@@ -1464,6 +1637,12 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 cd results/genotyping
 eigenstrat_snp_coverage -i pileupcaller.double >double_eigenstrat_coverage.txt
 python3 "$ROOT/scripts/parse_snp_cov.py" double_eigenstrat_coverage.txt
@@ -1535,6 +1714,12 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/multiqc
 cd results/multiqc
 # fastqc (raw, pre-trimming)

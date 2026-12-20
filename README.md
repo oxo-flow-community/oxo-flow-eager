@@ -20,9 +20,9 @@ damage-pattern estimation, Qualimap BAM QC, optional pileupCaller genotyping
 with eigenstrat SNP coverage, and a final MultiQC report. The default
 processing path runs the same pinned tool versions as the upstream pipeline,
 from the same exact-pinned conda environment (`envs/eager.yaml`), so `results/`
-is reproducible from the same input. Optional non-default branches that relied
-on container-absolute helper paths are scoped out of the conda backend (see
-**Tools** below).
+is reproducible from the same input. Optional non-default branches that need an
+upstream helper not pinned in the env resolve it from `PATH` and fail fast
+when absent; no rule hardcodes a container path (see **Tools** below).
 
 ## Installation
 
@@ -125,13 +125,15 @@ Derived from `main.oxoflow`:
   directory name from it and allows only `[A-Za-z0-9_-]` (upstream's
   `nf-core-eager-2.5.3` contains dots). `validate`, `lint` and `dry-run` need
   no environment — only a real run does.
-  **Conda-backend scope:** optional non-default branches that hardcode paths
-  from the `nfcore/eager:2.5.3` container or call helper scripts not shipped
-  in `envs/eager.yaml` are not supported under the conda backend — notably
-  `endor_spy` (`/opt/conda/envs/nf-core-eager-2.5.3env/bin/endorS.py`),
-  `nuclear_contamination` (`.../contaminationX`), and the `sexdeterrmine*` /
-  `extract_map_reads.py` helpers. Their gates default off; run those branches
-  with the upstream container/helper scripts or leave them off.
+  **Conda-backend scope:** all rules resolve tools from `PATH` (no
+  container-absolute paths). The default path is fully provided by
+  `envs/eager.yaml`; optional non-default branches that need an upstream
+  helper not pinned in that spec — `endor_spy` (`endorS.py`),
+  `nuclear_contamination` (`contaminationX`), and `sexdeterrmine*` /
+  `extract_map_reads.py` — are gated off by default and fail fast with a
+  clear error when the helper is absent. Put the upstream helper on `PATH`
+  (or keep those branches off). `endor_spy` and `nuclear_contamination`
+  execute in per-sample scratch directories and validate their outputs.
 
 ## Usage
 
@@ -147,7 +149,21 @@ oxo-flow run main.oxoflow -j 8
 oxo-flow run main.oxoflow -t multiqc --samples first:2
 ```
 
-Key config knobs (all upstream defaults; `KEY=VALUE` overrides work):
+Key config knobs (`KEY=VALUE` overrides work). Scientific defaults are
+aligned to the upstream nf-core/eager 2.5.3 `nextflow.config` (enforced by the
+static defaults-parity check in `test/test_branches.py`). The only deliberate
+deviations are fixture/input-model values: `fasta="test/fixtures/reference/genome.fa"`,
+`raw_reads_dir="test/fixtures/raw"`, `run_lanemerge=false` (explicit gate for
+directory input), `multivcf_samples=["S1","S2"]` (fixture cohort), `run_endor_spy=false`
+(upstream runs endorSpy unconditionally; the port gates the PATH-dependent
+helper), `bam_input`/`input_bam` (directory-model BAM input), the split
+`kraken2_db`/`malt_db` database parameters, `bcftools_stats_source="auto"`
+(port auto-source selector matching upstream's per-tool VCF channel), and the
+port-only `sexdeterrmine_*_s` helper knobs. All other auditing parameters —
+including host-removal mode, post-AR trimming, bowtie2 presets, circular
+extension/target, GATK HC/FreeBayes/ANGSD defaults, MultiVCFAnalyzer
+thresholds, mapDamage/PMDTools thresholds and `run_bcftools_stats=true` —
+match upstream.
 
 - `raw_reads_dir="test/fixtures/raw"` — directory of raw paired-end FASTQs
   (used by raw mode and lanemerge's lane-tagged pattern)
@@ -204,9 +220,9 @@ processing path in one conda environment (`environment = { conda =
 "envs/eager.yaml" }`) with the same pinned tool versions as upstream's
 `nfcore/eager:2.5.3` container (`envs/eager.yaml` carries the upstream
 `environment.yml` package pins verbatim; the environment `name:` is
-normalized to `eager` for oxo-flow's env naming rules). Optional non-default
-branches that relied on container-absolute helper paths are scoped out of the
-conda backend (see **Tools** above).
+normalized to `eager` for oxo-flow's env naming rules). Optional helper-based
+branches resolve their upstream helper from `PATH` and fail fast when absent
+(see **Tools** above).
 Created 2026-08-15; this workflow may lag behind upstream releases. See
 [NOTICE.md](NOTICE.md) for attribution.
 
@@ -247,11 +263,11 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | bwamem | `bwamem` | bwa 0.7.17, samtools 1.12 | `bwa mem -t N` + sort + index with the eager @RG string; `when = config.mapper == 'bwamem'`. Collapsed mode maps `mapping_reads` R1 single-end; `skip_adapterremoval=true` passes R1+R2. Writes canonical `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bai`) |
 | bowtie2 | `bowtie2` | bowtie2 2.4.4, samtools 1.12 | Collapsed branch `bowtie2 -x reference -U <mapping_reads R1>`; `skip_adapterremoval=true` uses `-1/-2` on `mapping_reads` R1/R2. Emits `--rg-id`/`--rg` read-group metadata and writes the canonical mapped-BAM path (+ `.bai`); `when = config.mapper == 'bowtie2'` |
 | makeBT2Index | `make_bt2_index` | bowtie2 2.4.4 | `bowtie2-build` into `results/reference_genome/bt2_index/`; `when = config.mapper == 'bowtie2'` |
-| circulargenerator | `circulargenerator` | circularmapper 1.93.5, bwa | Copies the canonical reference into `results/reference_genome/circularmapper_index/reference.fa`, runs `circulargenerator -e -i -s`, and keeps the tool's three related outputs together: elongated FASTA `reference_<ext>.fa`, the changed-sequence marker `reference.fa_<ext>_elongated`, and the unmodified `reference.fa` copy (`RealignSAMFile` derives `<reference passed to -r>_<ext>_elongated`). Real 1.93.5 matches `-s` against sequence names with `String.contains` (substring, NOT exact ID): target `chr1` also matches `chr10`/`chr11`, and every substring-matching sequence is elongated and listed in the marker (one name per line, FASTA order). The rule preserves this upstream behavior (multi-match is accepted and realigns all matched contigs; documented, with a unique target recommended when only one contig should be circularized). Real 1.93.5 exits 0 on a missing target writing an UNMODIFIED FASTA copy + 0-byte marker, so the rule fails fast unless the marker is non-empty AND the elongated FASTA differs from the reference; it then runs `bwa index reference_<ext>.fa` (indexing the FASTA, never the marker). The bundled fixture has no `chrMT`; default `circulartarget=chrMT` therefore fails fast, and `circulartarget=chr1` exercises the real branch on the fixture (unique there: only `chr1`/`chr2` headers) |
+| circulargenerator | `circulargenerator` | circularmapper 1.93.5, bwa | Copies the canonical reference into `results/reference_genome/circularmapper_index/reference.fa`, runs `circulargenerator -e -i -s`, and keeps the tool's three related outputs together: elongated FASTA `reference_<ext>.fa`, the changed-sequence marker `reference.fa_<ext>_elongated`, and the unmodified `reference.fa` copy (`RealignSAMFile` derives `<reference passed to -r>_<ext>_elongated`). Real 1.93.5 matches `-s` against sequence names with `String.contains` (substring, NOT exact ID): target `chr1` also matches `chr10`/`chr11`, and every substring-matching sequence is elongated and listed in the marker (one name per line, FASTA order). The rule preserves this upstream behavior (multi-match is accepted and realigns all matched contigs; documented, with a unique target recommended when only one contig should be circularized). Real 1.93.5 exits 0 on a missing target writing an UNMODIFIED FASTA copy + 0-byte marker, so the rule fails fast unless the marker is non-empty AND the elongated FASTA differs from the reference; it then runs `bwa index reference_<ext>.fa` (indexing the FASTA, never the marker). The bundled fixture has no `MT` contig; default `circulartarget=MT` (upstream default, with `circularextension=500`) therefore fails fast explicitly, and `circulartarget=chr1` exercises the real branch on the fixture (unique there: only `chr1`/`chr2` headers) |
 | circularmapper | `circularmapper` | bwa + circularmapper 1.93.5 | Consumes `mapping_reads` R1/R2, elongated FASTA `reference_<ext>.fa`, the unmodified `reference.fa`, and the changed-sequence marker. Collapsed `bwa aln`/`bwa samse` or paired `bwa aln` R1/R2 + `bwa sampe` (`skip_adapterremoval=true`) feeds `realignsamfile -r reference.fa -e <ext>` with the marker beside `-r` so header shortening/splitting/re-projection actually run; `bwa index`/`aln` never see the marker. All intermediates (`tmp.out`, `tmp_realigned.bam`, `.sai`) live in a per-sample `mktemp -d` scratch with an `EXIT` trap, so parallel samples do not race; final output is canonical `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bai`) |
 | convertBam | `convert_bam` | samtools 1.12, pigz | BAM-to-FASTQ mode: `when = config.bam_input && config.run_convertinputbam`. Extracts a PAIR: `samtools collate -O -u \| samtools fastq -1/-2 -s /dev/null -0 /dev/null -n -F 0x900` + pigz (samtools fastq -1/-2 write FILES, not stdout; collate ensures mate pairing for the unique-QNAME requirement). Deviation from upstream's SE-only shape: the port is pure-PE. WIRED: `input_reads_convert` stages the pair into `results/read_input/`, feeding the single `fastqc` rule, fastp (when enabled) and `adapter_removal`; stale temp/declared outputs are cleared before conversion. Fixture `test/fixtures/bam/S1.bam` is dry-run-tested in test/run.sh and executed in test/test_branches.py |
 | indexinputbam | `indexinputbam` | samtools 1.12 | Verbatim gate (`bam != 'NA' && !run_convertinputbam` → `config.bam_input && !config.run_convertinputbam`) and script (`samtools index` with `-c` under `large_ref=true`; output tuple includes `.bai`). Copies the input BAM to the canonical mapped-BAM path `results/mapping/bwa/{sample}_PE.mapped.bam` (+ `.bam.bai`) so the whole downstream chain (flagstat, markduplicates/dedup/passthrough, preseq, damageprofiler, qualimap, ...) consumes it unchanged; FASTQ preprocessing is when-gated off in this mode. Naming compromise: the CSI index produced by `-c` lands in a `.bai`-named file (upstream emits `*.{bai,csi}`) |
-| hostremoval_input_fastq | `hostremoval_input_fastq` | extract_map_reads.py (bundled) | One rule for every mapper, consuming the canonical mapped BAM and the canonical `results/read_input/{sample}_R{1,2}.fastq.gz` pair (`-m`, `-of`/`-or`, `-t`); `when = config.hostremoval_input_fastq && (!config.bam_input || config.run_convertinputbam)`. No existence-check fallback; lanemerge and convert inputs are already staged in `read_input`. The helper is container-scoped per **Tools** |
+| hostremoval_input_fastq | `hostremoval_input_fastq` | extract_map_reads.py (bundled) | One rule for every mapper, consuming the canonical mapped BAM and the canonical `results/read_input/{sample}_R{1,2}.fastq.gz` pair (`-m`, `-of`/`-or`, `-t`; default `-m remove` per upstream); `when = config.hostremoval_input_fastq && (!config.bam_input || config.run_convertinputbam)`. No existence-check fallback; lanemerge and convert inputs are already staged in `read_input`. The helper resolves from `PATH` per **Tools** |
 | samtools_flagstat | `samtools_flagstat` | samtools 1.12 | Verbatim: `samtools flagstat > {libraryid}_flagstat.stats` |
 | samtools_filter | `samtools_filter` | samtools 1.12, pigz 2.6 | One rule consuming the canonical mapped BAM (`when = config.run_bam_filtering`); minreadlength-0 branches selected by `bam_unmapped_type`: `discard` (`-F4 -q <thr>`, default) and `fastq` (upstream `-f4` / `-F4 -q` + `samtools fastq -tN \| pigz -p <cpus-1>` + `rm`, with the pigz thread count guarded at minimum 1), both verbatim. `discard` writes an EMPTY `{sample}.unmapped.fastq.gz` placeholder (never consumed; metagenomic rules are gated on `bam_unmapped_type == 'fastq'`). Unsupported `keep`/`bam`/`both` values fail fast; stale filter outputs are cleared before filtering |
 | samtools_flagstat_after_filter | `samtools_flagstat_after_filter` | samtools 1.12 | `samtools flagstat` on the filtered BAM; `when = config.run_bam_filtering` |
@@ -259,13 +275,13 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | markduplicates | `markduplicates` | picard 2.26.0, samtools 1.12 | Default dedupper. picard MarkDuplicates verbatim (`-Xmx4096M`, `REMOVE_DUPLICATES=TRUE AS=TRUE`, `VALIDATION_STRINGENCY=SILENT`) + `samtools index`. INPUT is the canonical mapped BAM directly; stale rule-scoped outputs are cleared first. With `skip_deduplication=true`, `dedup_passthrough` copies the mapped BAM to the same `{sample}_rmdup.bam` contract (+ `.bai`) |
 | dedup | `dedup` | dedup 0.12.8, samtools 1.12 | Alternative dedupper (`dedupper='dedup'`). Verbatim: `dedup -Xmx4g -i ... -o . -u [-m]`, `mv *.log dedup.log`, in-place `samtools sort`, index. `dedup_all_merged=true` passes `-m`; upstream's `mv {bam}` becomes a `cp` preserving the shared mapped BAM; stale outputs/logs are cleared first |
 | preseq | `preseq` (+ `preseq_dedup`) | preseq 3.1.2 | `preseq_mode = c_curve \| lc_extrap`; `lc_extrap` passes `preseq_bootstrap -n`, `preseq_maxextrap -e`, `preseq_cval -cval`, `preseq_terms -x`; `preseq` consumes the mapped BAM with `-B` (markduplicates or `skip_deduplication=true`), `preseq_dedup` consumes the DeDup `.hist` with `-H`. Output is kept at `results/preseq/{sample}_PE.mapped.preseq`; invalid modes fail fast |
-| bedtools | `bedtools_coverage` | bedtools 2.30.0, pigz | verbatim genome.txt + `bedtools coverage` breadth/depth; `when = config.run_bedtools_coverage` |
+| bedtools | `bedtools_coverage` | bedtools 2.30.0, pigz | verbatim genome.txt + `bedtools coverage` breadth/depth, with the genome file under a per-sample `mktemp -d` scratch (no shared `genome.txt`) and absolute `anno_file` paths preserved; `when = config.run_bedtools_coverage` |
 | damageprofiler | `damageprofiler` | damageprofiler 0.4.9 | Verbatim: `-Xmx4g -i <rmdup bam> -r <fasta> -l 100 -t 15 -o . -yaxis_damageplot 0.30`; output lands in `results/damageprofiler/<bam-basename>/` as upstream |
 | mapdamage_calculation | `mapdamage_calculation` | mapdamage2 2.2.1 | verbatim `mapDamage -i -r --ymax --no-stats`; `when = !skip_damage_calculation && damage_calculation_tool == 'mapdamage'` |
 | mapdamage_rescaling | `mapdamage_rescaling` | mapdamage2 2.2.1, samtools | verbatim `--rescale --rescale-out --seq-length` + index; `when = config.run_mapdamage_rescaling` |
 | mask_reference_for_pmdtools | `mask_reference_for_pmdtools` | bedtools 2.30.0 | `bedtools maskfasta`; `when = pmdtools_reference_mask && run_pmdtools` |
-| pmdtools | `pmdtools` | pmdtools 0.60, samtools | verbatim calmd|pmdtools filter + range chain incl. the 141 trap; `when = config.run_pmdtools` |
-| bam_trim | `bam_trim` | bamutil 1.0.15, samtools | `bam trimBam -L -R` (double-stranded none-UDG clip values) + sort/index; `when = config.run_trim_bam` |
+| pmdtools | `pmdtools` / `pmdtools_masked` | pmdtools 0.60, samtools | verbatim calmd|pmdtools filter + range chain incl. the 141 trap; `pmdtools_masked` consumes the masked reference when `pmdtools_reference_mask=true`, `pmdtools` consumes canonical `reference.fa` otherwise; treatment follows `udg_type` (`--UDGminus` default, `--UDGhalf`, `--CpG`), max reads 10000; `when = config.run_pmdtools` |
+| bam_trim | `bam_trim` | bamutil 1.0.15, samtools | `bam trimBam -L -R` (upstream double-stranded none-UDG clip values 0/0, `-c` when `bamutils_softclip=true`) in a per-sample `mktemp -d` scratch (no shared `tmp.bam`) + sort/index; `when = config.run_trim_bam` |
 | post_ar_fastq_trimming | `post_ar_fastq_trimming` (+ `_noar`) | fastp 0.20.1 | Default collapsed branch trims the combined AdapterRemoval read (`--trim_front1/--trim_tail1`). `post_ar_fastq_trimming_noar` runs when `skip_adapterremoval=true` using the PE branch on `pre_ar_reads` R1/R2 with `--trim_front1/2 --trim_tail1/2` and both outputs. WIRED: `mapping_reads_postar[_noar]` consumes the trimmed output into the canonical mapping-read pair (feeding mappers), and `fastqc_after_clipping` consumes it through `mapping_reads` when AdapterRemoval runs; `when = config.run_post_ar_trimming` |
 | lanemerge | `lanemerge` + `lanemerge_r2` | cat (pigz 2.6) | Gated multi-lane mode (`run_lanemerge=true`, off by default): groups each sample's lane-tagged pairs from `raw_reads_dir` (`{sample}_L{lane}_R{1,2}.fastq.gz`) via `input_groups` (group_by = sample, keep = lane; Traitome/oxo-flow#231, oxo-flow >= 0.16.0) and `cat`s them into `results/lanemerging/`, staged into `results/read_input/` by `input_reads_lanemerge`. All selected samples must be lane-tagged; convert mode takes precedence over `run_lanemerge`. Deviations: merges raw per-lane pairs pre-clipping (not post-AR) and always merges R2 (pure-PE); a fail-fast `{input}` guard prevents silently empty merges |
 | lanemerge_hostremoval_fastq | `hostremoval_input_fastq` | extract_map_reads.py (bundled) | Ported via the canonical `results/read_input/` staging: with `run_lanemerge=true` that pair is the lanemerged pair (all selected samples must be lane-tagged); with BAM-convert mode it is the converted pair. The old per-sample raw-file fallback was removed; `hostremoval_input_fastq` consumes `read_input` directly |
@@ -277,8 +293,8 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | genotyping_ug | `genotyping_ug` (+ `genotyping_ug_rg`) | gatk3 3.5, bgzip | GATK3 RealignerTargetCreator → IndelRealigner → UnifiedGenotyper → bgzip; `when = run_genotyping && genotyping_tool == 'ug'`. When `run_multivcfanalyzer=true`, `picard_addorreplacereadgroups` runs first and `genotyping_ug_rg` consumes `results/genotyping/{sample}_rg.bam` (upstream `ch_readgroup_replacement_for_ug`); otherwise `genotyping_ug` consumes the rmdup BAM. Both declare the reference dictionary input and write `results/genotyping/{sample}.unifiedgenotyper.vcf.gz` |
 | genotyping_hc | `genotyping_hc` | gatk4 4.2.0.0, bgzip | verbatim HaplotypeCaller flags + bgzip; `when = run_genotyping && genotyping_tool == 'hc'` |
 | genotyping_freebayes | `genotyping_freebayes` | freebayes 1.3.5, bgzip | `freebayes -f <canonical reference.fa> ... <rmdup bam>` + bgzip; declares both rmdup BAM and `results/reference_genome/fasta_index/reference.fa` (+ `.fai`) inputs so targeted genotyping/BAM pass-through schedules the reference; `when = run_genotyping && genotyping_tool == 'freebayes'` |
-| genotyping_angsd | `genotyping_angsd` | angsd 0.935 | Runs in `results/genotyping/` with a per-sample filelist under a `mktemp -d` scratch directory (trap-cleaned; no shared `bam.filelist` and no undeclared filelist left in `results/`), invokes `angsd -bam <scratch>/{sample}.bam.filelist -GL -doGlF -out {sample}.angsd`, and declares both real outputs `results/genotyping/{sample}.angsd.arg` and `{sample}.angsd.glf.gz` (real angsd 0.935 writes both for `-doGlF 1` and `4`); fails fast if `.arg` is not produced; `angsd_glformat=2` (beagle, writes `.beagle.gz`) and other unsupported values fail fast because only `1`/`4` match the declared `.glf.gz` output; `when = run_genotyping && genotyping_tool == 'angsd'` |
-| bcftools_stats | `bcftools_stats` | bcftools 1.12 | `bcftools stats <vcf.gz> -F <fasta>`; `when = config.run_bcftools_stats` (source VCF via `bcftools_stats_source`) |
+| genotyping_angsd | `genotyping_angsd` | angsd 0.935 | Runs in `results/genotyping/` with a per-sample filelist under a `mktemp -d` scratch directory (trap-cleaned; no shared `bam.filelist` and no undeclared filelist left in `results/`), invokes `angsd -bam <scratch>/{sample}.bam.filelist -GL <code> -doGlF <code> -out {sample}.angsd` with upstream default names `samtools`/`binary` translated to `1`/`1`, and declares both real outputs `results/genotyping/{sample}.angsd.arg` and `{sample}.angsd.glf.gz` (real angsd 0.935 writes both for `-doGlF 1` and `4`); fails fast if `.arg` or `.glf.gz` is not produced; `beagle`/`2` (writes `.beagle.gz`) and other unsupported values fail fast because only `binary`/`text` (numeric `1`/`4`) match the declared `.glf.gz` output; `when = run_genotyping && genotyping_tool == 'angsd'` |
+| bcftools_stats | `bcftools_stats` | bcftools 1.12 | `bcftools stats <vcf.gz> -F <fasta>`; `run_bcftools_stats` defaults to upstream `true`, gated on a compatible genotyping tool (`ug`/`hc`/`freebayes`), with `bcftools_stats_source="auto"` deriving the VCF from `genotyping_tool` (explicit `unifiedgenotyper|haplotypecaller|freebayes` override supported); stale output cleared and output validated |
 | eigenstrat_snp_coverage | `eigenstrat_snp_coverage` | eigenstratdatabasetools 1.0.2, python 3.9.4 | Off by default, same as upstream. Verbatim: `eigenstrat_snp_coverage -i pileupcaller.double >double_eigenstrat_coverage.txt` + `parse_snp_cov.py` (bundled upstream script, called via `python3 scripts/parse_snp_cov.py` — oxo-flow does not auto-add `bin/` to PATH) |
 | metagenomic_complexity_filter | `metagenomic_complexity_filter` | bbduk 38.92 | verbatim `bbduk.sh -Xmx<g>g in=... threads=N entropymask=f entropy=<entropy> out=<in>_lowcomplexityremoved.fq.gz 2> <in>_bbduk.stats` — the output keeps upstream's `${input}_lowcomplexityremoved.fq.gz` naming; `when = metagenomic_complexity_filter && run_bam_filtering && bam_unmapped_type == 'fastq'` (upstream validates the same combination at workflow start, main.nf 115-122) |
 | malt | `malt` | malt 0.61 | verbatim `malt-run -J-Xmx<g>g -t N -v -o . -d <db> [-a . -f SAM] -id -m -at -top <min-supp> -mq --memoryMode -i <all fastqs>` — one instance over ALL samples' unmapped reads (upstream `collect()`); reads the entropy-filtered fastqs when the complexity filter is on (upstream channel switch); `--database` is split into `malt_db` + `kraken2_db`; the percent/reads min-support exclusivity check (main.nf 129-134) is a shell guard; the per-input `.rma6` outputs are undeclared (no fixed template) — only `malt.log` is declared; live-verified on bioinfo-wsx 2026-09-08 (nfcore/eager:2.5.3, MALT 0.6.1): DB built via `malt-build -i genome_acc.fa -o malt-db2 -s1 -t 4 -mh 100 -v` + acc2taxa map → 9606, `--memoryMode map` required (load OOMs), engine-verbatim full run reaches malt ✓ 17.9s with `-mq 100` (run-malt7.out) and chain v6 (percent min-support 0.01) produced rma6s feeding maltextract; `when = run_metagenomic_screening && run_bam_filtering && bam_unmapped_type == 'fastq' && metagenomic_tool == 'malt'` |
@@ -286,13 +302,13 @@ or nf-core boilerplate (`output_documentation`, `get_software_versions`).
 | kraken | `kraken` | kraken2 2.1.2 | verbatim `kraken2 --db <db> --threads N --output <prefix>.kraken.out --report-minimizer-data --report <prefix>.kraken2_report <fastq>` + `cut -f1-3,6-8 > <prefix>.kreport`; reads the entropy-filtered fastq when the complexity filter is on (upstream channel switch); the output prefix is normalized to `{sample}.unmapped.fastq` in both branches (upstream prefixes by the input basename — see deviations); live-verified on tx-ubuntu 2026-08-27 (synthetic 2-taxon kraken2 DB built in-container via `kraken2-build --add-to-library` with `kraken:taxid|` headers; 14/14 injected alien reads classified as *Alienus syntheticus*, 18 succeeded / 0 failed); `when = run_metagenomic_screening && run_bam_filtering && bam_unmapped_type == 'fastq' && metagenomic_tool == 'kraken'` |
 | kraken_parse | `kraken_parse` | python 3.9.4 | verbatim `kraken_parse.py -c <min_support_reads> -or <read csv> -ok <kmer csv> <kreport>` (upstream script bundled in `scripts/`, called via `python3 scripts/kraken_parse.py` — oxo-flow does not auto-add `bin/` to PATH); gated on the same `when` as kraken (upstream no-ops the process via an empty channel); live-verified on tx-ubuntu 2026-08-27 (same run as kraken) |
 | kraken_merge | `kraken_merge` | python 3.9.4 | verbatim `merge_kraken_res.py -or kraken_read_count.csv -ok kraken_kmer_duplication.csv` (upstream script bundled in `scripts/`; it scans the working dir for the per-sample CSVs, which the fan-in gathers into one instance); gated on the same `when` as kraken; live-verified on tx-ubuntu 2026-08-27 (same run as kraken) |
-| decomp_kraken | `kraken` (folded in) | kraken2 2.1.2 | folded into the kraken shell: a `.tar.gz` `kraken2_db` is unpacked in place (`tar xzf`, `mkdir -p <db>`, `mv *.k2d <db>/`) — no when-expression can test a filename suffix (deviation, documented below) |
-| sexdeterrmine | `sexdeterrmine` | sexdeterrmine 1.1.2 | verbatim sexdeterrmine.py run; `when = config.run_sexdeterrmine` |
-| sexdeterrmine_prep | `sexdeterrmine_prep` | sexdeterrmine 1.1.2 | verbatim sexdeterrmine_prep.py; `when = config.run_sexdeterrmine` |
-| mtnucratio | `mtnucratio` | sequencetools 1.5.2 | verbatim `mtnucratio -Xmx`; `when = config.run_mtnucratio` |
-| nuclear_contamination | `nuclear_contamination` | angsd 0.935 (contaminationX) | verbatim contaminationX invocation; `when = config.run_nuclear_contamination` |
-| endorSpy | `endor_spy` | endorSpy | `endorS.py -o json -n <sample> <flagstat>`; `when = config.run_endor_spy` (upstream runs it unconditionally; the port gates it to keep the default path unchanged) |
-| print_nuclear_contamination | `print_nuclear_contamination` | grep | report row extraction; `when = config.run_nuclear_contamination` |
+| decomp_kraken | `kraken` (folded in) | kraken2 2.1.2 | folded into the kraken shell: a `.tar.gz` `kraken2_db` is unpacked inside the rule's per-sample `mktemp -d` scratch (`tar xzf`, `mkdir -p <db>`, `mv *.k2d <db>/`) — no when-expression can test a filename suffix; fails if no `.k2d` results (deviation, documented below) |
+| sexdeterrmine | `sexdeterrmine` | sexdeterrmine 1.1.2 | `sexdeterrmine.py` run with the prep BED declared as an input dependency; `when = config.run_sexdeterrmine` |
+| sexdeterrmine_prep | `sexdeterrmine_prep` | sexdeterrmine 1.1.2 | `sexdeterrmine_prep.py`; `when = config.run_sexdeterrmine` |
+| mtnucratio | `mtnucratio` | sequencetools 1.5.2 | real `mtnucratio -Xmx`; moves adjacent outputs atomically, fails closed when the requested MT contig is absent, the tool errors, or exit-0 produces no non-empty `.mtnucratio`+`.json` (no empty fake-success fallback); `when = config.run_mtnucratio` |
+| nuclear_contamination | `nuclear_contamination` | angsd 0.935 (contaminationX) | `contaminationX` from `PATH` in a per-sample `mktemp -d` scratch (`-b <sample>.bam.filelist -h <contamination_chrom_name>`, default `X`), requires exactly one non-empty `.out`, atomic publish, stale removal; `when = config.run_nuclear_contamination` |
+| endorSpy | `endor_spy` | endorSpy | `endorS.py` from `PATH` in per-sample scratch, publishing `results/endorspy/{sample}_endogenous_dna_mqc.json` (real helper filename), non-empty validation, stale removal; `when = config.run_endor_spy` (upstream runs it unconditionally; the port gates it to keep the default path unchanged) |
+| print_nuclear_contamination | `print_nuclear_contamination` | grep | extracts numeric rows and fails closed (nonzero, output removed) on missing input, grep error, or no numeric rows; `when = config.run_nuclear_contamination` |
 | multivcfanalyzer | `multivcfanalyzer` | multivcfanalyzer 0.85.2, pigz | Copies each UG VCF from `results/genotyping/` into `results/multivcfanalyzer/` before `pigz -d` (so `*.vcf` is non-empty in the tool workdir and the shared input is not mutated), runs the cohort `multivcfanalyzer ... *.vcf`, then compresses the outputs; `when = run_genotyping && genotyping_tool == 'ug' && run_multivcfanalyzer && gatk_ploidy == 2` (upstream parity). Cohort list `multivcf_samples` defaults to `["S1", "S2"]` and must be overridden for another cohort |
 | vcf2genome | `vcf2genome` | vcf2genome 0.91, pigz | Copies the UG VCF into `results/consensus_sequence/` before decompressing (fixes the `$OLDPWD` path that looked for a missing `.vcf` in the consensus dir), runs `vcf2genome` with the canonical reference, verifies/compresses `{sample}.fasta`, `_refmod` and `_uncertainty`; `when = config.run_vcf2genome` |
 | multiqc | `multiqc` | multiqc 1.16 | `multiqc -f --config assets/multiqc_config.yaml .` (the upstream `--title/--filename` run-name flags are nf-core boilerplate and are dropped). Module files are staged into per-module subdirs mirroring the upstream multiqc process inputs; staging is guarded so skipped modules are simply absent. Report at `results/multiqc/multiqc_report.html` |
@@ -383,15 +399,37 @@ Additional deviations from upstream (all on the default path):
     non-empty AND the FASTA differs from the reference. `circularmapper` runs
     in a per-sample `mktemp -d` scratch with an `EXIT` trap (no shared
     `tmp.out`/`tmp_realigned.bam` race). Fixture has `chr1`/`chr2`, no
-    `chrMT`: default `chrMT` fails fast; use `circulartarget=chr1` on the
-    fixture (unique) or a chrMT reference.
+    `MT`: default `circulartarget=MT` (upstream default, with
+    `circularextension=500`) fails fast; use `circulartarget=chr1` on the
+    fixture (unique) or a reference with an `MT` contig.
+  - Absolute-path safety: shells resolve input/config paths through a
+    `rootpath` helper that prefixes only relative paths; absolute
+    `raw_reads_dir`, `fasta`, `input_bam`, `pileupcaller_*file`, `anno_file`,
+    `kraken2_db`, `malt_db`, and `maltextract_*` paths are passed unchanged
+    (previously a `$ROOT/` prefix produced nonexistent `$ROOT//abs/...`).
+  - Per-rule scratch/fail-closed fixes: `bam_trim` uses per-sample private
+    `mktemp -d` scratch (`tmp.bam` no longer shared); `bedtools_coverage`
+    writes its genome file under per-sample scratch (no shared `genome.txt`);
+    `endor_spy` runs `endorS.py` from `PATH` and publishes the real
+    `{sample}_endogenous_dna_mqc.json`; `nuclear_contamination` uses
+    per-sample scratch and `contaminationX` from `PATH` (no shared
+    `bam.filelist` or `mv *.out` glob); `kraken` unpacks `.tar.gz` DBs and
+    creates its normalization symlink inside per-sample scratch (no shared
+    `.k2d` extraction); `mtnucratio` fails closed on missing MT contigs,
+    tool errors, and exit-0 zero-output instead of writing empty outputs;
+    `print_nuclear_contamination` fails closed when no numeric rows are
+    extracted. `pmdtools` is split into unmasked `pmdtools` and
+    `pmdtools_masked` (consuming the masked reference); `sexdeterrmine`
+    declares its prep BED dependency. All scratch dirs are removed by EXIT
+    traps and stale outputs are cleared on failure.
   - Genotyping branch paths and wiring fixed and executed with stubs:
     `vcf2genome` copies/decompresses the VCF in `results/consensus_sequence/`
     (shared UG VCF untouched), `multivcfanalyzer` decompresses copies in its
     own workdir before running, and `genotyping_angsd` writes the declared
     `results/genotyping/{sample}.angsd.arg` + `{sample}.angsd.glf.gz` using a
     per-sample filelist in a trap-cleaned `mktemp -d` scratch (no undeclared
-    filelist in `results/`); `angsd_glformat` is guarded to `1`/`4` only, so
+    filelist in `results/`); `angsd_glformat` accepts upstream names
+    `binary`/`text` (and numeric `1`/`4`) only, so
     `2` (beagle -> `.beagle.gz`) fails fast with a clear error instead of
     misdeclaring outputs.
     UG + MultiVCFAnalyzer routes through
@@ -419,10 +457,13 @@ Additional deviations from upstream (all on the default path):
   - `kraken_parse`/`kraken_merge` carry the same `when` as `kraken`
     (upstream no-ops them via empty channels).
   - `decomp_kraken` (`.tar.gz` kraken2 DB unpack) is folded into the
-    `kraken` shell — no when-expression can test a filename suffix.
+    `kraken` shell — no when-expression can test a filename suffix — and
+    happens in a per-sample `mktemp -d` scratch directory with an EXIT trap
+    (no shared extraction files or globbed `mv *.k2d`).
   - the kraken output prefix is normalized to `{sample}.unmapped.fastq`
     in both filter branches (upstream prefixes by the input basename,
-    which differs when the complexity filter is on).
+    which differs when the complexity filter is on); the normalization
+    symlink lives in the same per-sample scratch directory.
   - MALT `.rma6` outputs are undeclared (per-input names, no fixed
     template; `.sai` precedent); only `malt.log` is declared and
     `maltextract` consumes the rma6s via glob with a DAG edge through
@@ -495,14 +536,15 @@ bash test/run.sh
 `test/run.sh` runs `validate`, `lint` (warnings acceptable, errors not),
 dry-run checks for default, gated modes, BAM input/convert and stale-file
 precedence, a debug check that no literal `{wildcards}` leak into expanded
-commands, and `test/test_branches.py --engine "$OXO"`.
+commands, and `test/test_branches.py --engine "$OXO"` plus
+`test/test_audit_g3.py --engine "$OXO"`.
 
 `test/test_branches.py` performs static checks (strict shells, config-key
-wiring, env pins, config guards), a 44-case engine dry-run plan matrix
-(every gated branch/config combination must be reachable with no
-`unreachable` rules), and executed runs against the real oxo-flow engine in
-a temporary workdir with deterministic boundary stubs
-(`test/stub_tools.py`) — 823 assertions covering all four mappers with and
+wiring, env pins, config guards, upstream defaults parity), a 44-case engine
+dry-run plan matrix (every gated branch/config combination must be reachable
+with no `unreachable` rules), and executed runs against the real oxo-flow
+engine in a temporary workdir with deterministic boundary stubs
+(`test/stub_tools.py`) — 1183 assertions covering all four mappers with and
 without AdapterRemoval (collapsed/paired mapping_reads contracts), the 2x2
 skip matrix, the full AdapterRemoval flag matrix (8 combinations), stale-file
 precedence and mode toggles, BAM pass-through/convert, lanemerge, fastp,
@@ -526,6 +568,16 @@ elongates/lists all matches in order), realignsamfile's stub derives
 mpileup stub rejects reference.fa/.fai positionals, so contract regressions
 are caught. Multi-sample `-j 2` tests cover circularmapper scratch
 isolation and ANGSD per-sample scratch filelists.
+`test/test_audit_g3.py` adds 119 executed regression assertions for the G3
+audit fixes: absolute `raw_reads_dir`/`fasta`/`input_bam`/`pileupcaller`/
+`anno_file`/`kraken`/`malt` paths (no `$ROOT//abs` corruption), mtnucratio
+missing-MT/tool-failure/zero-output fail-closed behavior, per-sample scratch
+isolation and cleanup for bam_trim/bedtools/contamination/endor_spy/kraken
+(including a tar.gz kraken DB and parallel `-j 2` samples), fail-closed
+print_nuclear_contamination, upstream default flags (mapDamage, PMDTools,
+bowtie2, post-AR, FreeBayes/HC/ANGSD/VCF2Genome/MultiVCFAnalyzer/BCFtools),
+mapdamage/rescaling/pmdtools masked+unmasked/sexdeterrmine/MALT chain
+execution, and the `kraken_merge` output when pandas is available.
 The stubs assert command-line contracts and write deterministic marker
 outputs; they do not implement the algorithms. Real-tool evidence is
 recorded under **Live verification** below.
@@ -547,8 +599,8 @@ fixtures; no env installs):**
 | default chain (`multiqc` target = full 16-rule default plan) | 16/16 rules succeeded with real tools: `input_reads_raw`, `make_fasta_index`, `fastqc`, `pre_ar_reads_input`, `make_bwa_index`, `make_seq_dict`, `adapter_removal`, `mapping_reads_ar`, `bwa_aln`, `fastqc_after_clipping`, `markduplicates`, `preseq`, `samtools_flagstat`, `damageprofiler`, `qualimap`, `multiqc` |
 | `mapper=bwamem` (`samtools_flagstat` target) | 8/8 succeeded with real `bwa mem` consuming `mapping_reads` and writing canonical `results/mapping/bwa/S1_PE.mapped.bam` |
 | `mapper=bowtie2` (`samtools_flagstat` target) | 8/8 succeeded including `make_bt2_index`, `mapping_reads` and RG-tagged `bowtie2` |
-| `mapper=circularmapper` (`circulartarget=chr1`, `samtools_flagstat` target) | 8/8 succeeded with real `circulargenerator`/`bwa`/`realignsamfile`: elongated FASTA `reference_100.fa` (2,705 B), unmodified `reference.fa` copy (2,604 B) + 5-byte marker `reference.fa_100_elongated` (`chr1`) preserved together; BAM header `@SQ SN:chr1 LN:1800` (shortened from elongated 1900, proving RealignSAMFile consumed the marker; no IOException in log); mapped BAM ~73.3 KB (73,244 B / 73,362 B across runs); flagstat 3,585/3,635 mapped (98.62%) |
-| `mapper=circularmapper` default `chrMT` (`circulargenerator` target) | **exit 1** on the fixture with explicit "did not elongate target 'chrMT' (empty/missing changed-sequence marker ...)" error; real tool writes unmodified FASTA+0-byte marker, now caught |
+| `mapper=circularmapper` (`circulartarget=chr1`, `circularextension=100`, `samtools_flagstat` target) | 8/8 succeeded with real `circulargenerator`/`bwa`/`realignsamfile`: elongated FASTA `reference_100.fa` (2,705 B), unmodified `reference.fa` copy (2,604 B) + 5-byte marker `reference.fa_100_elongated` (`chr1`) preserved together; BAM header `@SQ SN:chr1 LN:1800` (shortened from elongated 1900, proving RealignSAMFile consumed the marker; no IOException in log); mapped BAM ~73.3 KB (73,244 B / 73,362 B across runs); flagstat 3,585/3,635 mapped (98.62%). Current upstream default extension is 500; the rule is extension-parametric |
+| `mapper=circularmapper` default `MT` (`circulargenerator` target) | **exit 1** on the fixture (no `MT` contig) with explicit "did not elongate target 'MT' (empty/missing changed-sequence marker ...)" error; real tool writes unmodified FASTA+0-byte marker, now caught |
 | real circulargenerator 1.93.5 substring/multi-match probe | 300-bp `>chr10 synthetic` reference with `-s chr1`: exit 0, marker `chr10` (6 B), elongated FASTA changed (423 B); 3-record `chr10`/`chr1`/`chr11` reference with `-s chr1`: exit 0, marker lines `chr10`, `chr1`, `chr11` (17 B), all three sequences elongated 300 → 400 bp. Confirms `String.contains` substring semantics and all-match elongation |
 | `run_genotyping=true genotyping_tool=angsd` (`genotyping_angsd_cohort_S1` target) | 9/9 succeeded with real ANGSD 0.935, writing both declared outputs `S1.angsd.arg` (6,506 B) and `S1.angsd.glf.gz` (23,461 B); direct probes: `-doGlF 1` wrote `.glf.gz`, `-doGlF 4` wrote `.glf.gz`, while `-doGlF 2` + `-doMajorMinor 1 -doMaf 1` wrote `.beagle.gz` (and `-doGlF 2` without major/minor wrote no GLF) — hence the `1`/`4` guard |
 | `run_genotyping=true genotyping_tool=pileupcaller` (`genotyping_pileupcaller` target) | 9/9 succeeded with real samtools 1.12 + pileupCaller 1.5.2 on a synthetic BED/SNP fixture: real `samtools mpileup` logged `[mpileup] 1 samples in 1 input files` (only the BAM positional; reference passed via `-f`), real pileupCaller logged `S1 1 1 8.0 8.0 8.0` and wrote the 3 declared outputs `pileupcaller.double.snp` (20 B), `.geno` (2 B), `.ind` (13 B). Direct contract probe: BAM-only positional exit 0 (50 lines); reference.fa/.fai as positionals exit 1 (`reference.fa.fai: Exec format error`) |
@@ -556,8 +608,8 @@ fixtures; no env installs):**
 | `skip_adapterremoval=true` (`samtools_flagstat` target) | 7/7 succeeded via `mapping_reads_prear` + paired `bwa_aln` branch |
 | `skip_deduplication=true` (`damageprofiler` target) | 9/9 succeeded via `mapping_reads_ar` + `dedup_passthrough` + downstream damageprofiler |
 | `adapter_removal` stage alone | 3/3 succeeded with real AdapterRemoval (4.0s) |
-| `test/run.sh` + `test/test_branches.py` | PASS on engine 0.36.1+b6702d36: 823 executed/stub assertions, 0 failed; 44 plan-matrix cases |
-| `validate` / `lint` | 74 rules, 0 errors (lint warnings only: intentional mutually exclusive shared-output writers) |
+| `test/run.sh` + `test/test_branches.py` | Historical run on engine 0.36.1+b6702d36: 823 executed/stub assertions, 0 failed; 44 plan-matrix cases. Current branch (2026-12-20): 1183 branch assertions + 119 audit assertions PASS on oxo-flow 0.37.0 with deterministic stubs |
+| `validate` / `lint` | 75 rules, 0 errors (lint warnings only: intentional mutually exclusive shared-output writers) |
 
 Historical container-based run table (kept for provenance):
 
@@ -578,7 +630,7 @@ All 14 branch smoke steps live-passed on the mini fixture:
 | E11 | genotyping = freebayes | ✅ |
 | E12 | genotyping = hc | ✅ |
 | E13 | run_bcftools_stats | ✅ |
-| E14 | run_mtnucratio (mini fallback — no MT contig in the fixture) | ✅ |
+| E14 | run_mtnucratio | ⚠ historical mini fixture fallback removed: the old empty-output "success" was a fake green; the branch now exits nonzero when the reference has no `MT` contig. Use a reference with `MT` (or `mtnucratio_header`) to run it |
 
 The metagenomic chain status after the MALT live verification (2026-09-08,
 bioinfo-wsx): E15's kraken half was live-verified on tx-ubuntu 2026-08-27;

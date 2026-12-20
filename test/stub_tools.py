@@ -188,12 +188,24 @@ def do_samtools(args):
     elif sub == "flagstat":
         print(f"FLAGSTAT|{rest[-1]}|0 + 0 in total")
     elif sub == "view":
+        if "-H" in rest:
+            print("@HD\tVN:1.6\tSO:coordinate")
+            print("@SQ\tSN:chr1\tLN:1800")
+            print("@SQ\tSN:chr2\tLN:700")
+            if stub_env("STUB_BAM_HAS_MT") == "1":
+                print("@SQ\tSN:MT\tLN:16569")
+            return
+        if "-Sb" in rest:
+            sys.stdout.write(sys.stdin.read())
+            return
         bam = next((a for a in rest if a.endswith(".bam")), None)
         if bam is None:
             pos = positional(rest, {"-@", "-q", "-F", "-f"})
             bam = pos[-1] if pos else "?"
         kind = "UNMAPPED" if "-f4" in rest else "FILTERED"
         print(f"VIEW_{kind}|{bam}|{' '.join(rest)}")
+    elif sub == "calmd":
+        print("CALMD|" + "|".join(rest))
     elif sub == "fastq":
         try:
             sys.stdin.read()
@@ -690,6 +702,229 @@ def do_bcftools(args):
     print("BCFTOOLS|" + " ".join(args))
 
 
+def do_mtnucratio(args):
+    pos = positional(args, {"-Xmx"})
+    if len(pos) < 2:
+        print("stub mtnucratio: expected BAM and header", file=sys.stderr)
+        sys.exit(1)
+    bam, header = pos[0], pos[1]
+    if not Path(bam).exists():
+        print(f"stub mtnucratio: BAM missing {bam}", file=sys.stderr)
+        sys.exit(1)
+    mode = stub_env("STUB_MTNUC_MODE") or "ok"
+    if mode == "fail":
+        sys.exit(1)
+    if mode == "zero":
+        return
+    write(f"{bam}.mtnucratio", f"MTNUCRATIO|{bam}|{header}\n")
+    write(f"{bam}.json", json.dumps({"bam": bam, "header": header}) + "\n")
+
+
+def do_contaminationx(args):
+    filelist = opt_value(args, ["-b"])
+    chrom = opt_value(args, ["-h"])
+    if not filelist or not Path(filelist).exists():
+        print(f"stub contaminationX: filelist missing {filelist}", file=sys.stderr)
+        sys.exit(1)
+    lines = [x for x in Path(filelist).read_text().splitlines() if x.strip()]
+    if not lines or not Path(lines[0]).exists():
+        print(f"stub contaminationX: BAM missing in {filelist}", file=sys.stderr)
+        sys.exit(1)
+    name = Path(filelist).name.split(".")[0] or "sample"
+    mode = stub_env("STUB_CONTAM_MODE") or "ok"
+    if mode == "zero":
+        return
+    if mode == "no_numeric":
+        write(f"{name}_rmdup.bam.X.contamination.out", "no numeric contamination rows\n")
+        return
+    write(
+        f"{name}_rmdup.bam.X.contamination.out",
+        f"0.010\t{chrom}\t{lines[0]}\n0.020\t{chrom}\t{lines[0]}\n",
+    )
+
+
+def do_endors(args):
+    name = opt_value(args, ["-n"]) or "sample"
+    pos = positional(args, {"-o", "-n"})
+    stats = pos[0] if pos else "?"
+    if stats != "?" and not Path(stats).exists():
+        print(f"stub endorS.py: stats missing {stats}", file=sys.stderr)
+        sys.exit(1)
+    mode = stub_env("STUB_ENDOR_MODE") or "ok"
+    if mode == "zero":
+        return
+    write(
+        f"{name}_endogenous_dna_mqc.json",
+        json.dumps({"id": "endorSpy", "name": name, "stats": stats}) + "\n",
+    )
+
+
+def do_bam(args):
+    if not args or args[0] != "trimBam":
+        print(f"stub bam: unsupported args {args}", file=sys.stderr)
+        sys.exit(1)
+    if len(args) < 3 or not Path(args[1]).exists():
+        print(f"stub bam: input missing {args[1:2]}", file=sys.stderr)
+        sys.exit(1)
+    write(args[2], f"BAMTRIM|{args[1]}|{' '.join(args[3:])}\n")
+
+
+def do_bedtools(args):
+    sub = args[0]
+    rest = args[1:]
+    if sub == "coverage":
+        genome = opt_value(rest, ["-g"])
+        anno = opt_value(rest, ["-a"])
+        bam = opt_value(rest, ["-b"])
+        for flag, val in (("-g", genome), ("-a", anno), ("-b", bam)):
+            if not val or not Path(val).exists():
+                print(f"stub bedtools coverage: {flag} missing {val}", file=sys.stderr)
+                sys.exit(1)
+        print(f"BEDTOOLS|genome={genome}|anno={anno}|bam={bam}|mean={'-mean' in rest}")
+    elif sub == "maskfasta":
+        fi = opt_value(rest, ["-fi"])
+        bed = opt_value(rest, ["-bed"])
+        fo = opt_value(rest, ["-fo"])
+        for flag, val in (("-fi", fi), ("-bed", bed)):
+            if not val or not Path(val).exists():
+                print(f"stub bedtools maskfasta: {flag} missing {val}", file=sys.stderr)
+                sys.exit(1)
+        write(fo, f"MASKED|{fi}|{bed}\n")
+    else:
+        print(f"stub bedtools: unsupported subcommand {sub}", file=sys.stderr)
+        sys.exit(1)
+
+
+def do_bbduk(args):
+    inp = out = None
+    for a in args:
+        if a.startswith("in="):
+            inp = a.split("=", 1)[1]
+        elif a.startswith("out="):
+            out = a.split("=", 1)[1]
+    if not inp or not Path(inp).exists():
+        print(f"stub bbduk.sh: input missing {inp}", file=sys.stderr)
+        sys.exit(1)
+    write_gz(out, f"BBDUK|{inp}|{' '.join(args)}\n")
+    print(f"BBDUK_STATS|{inp}", file=sys.stderr)
+
+
+def do_kraken2(args):
+    db = opt_value(args, ["--db"])
+    out = opt_value(args, ["--output"])
+    report = opt_value(args, ["--report"])
+    if not db or not Path(db).is_dir():
+        print(f"stub kraken2: database directory missing {db}", file=sys.stderr)
+        sys.exit(1)
+    if not list(Path(db).glob("*.k2d")):
+        print(f"stub kraken2: database has no *.k2d files: {db}", file=sys.stderr)
+        sys.exit(1)
+    if not out or not report:
+        print("stub kraken2: --output/--report required", file=sys.stderr)
+        sys.exit(1)
+    write(out, f"KRAKEN|db={db}|{' '.join(args)}\n")
+    # 8-column report; kraken_parse expects reads=line[1], kmer=line[3],
+    # unique=line[4], taxid=line[6].
+    write(report, "100.0\t5\t5\t10\t5\tR\t123\tRoot\n")
+
+
+def do_maltrun(args):
+    db = opt_value(args, ["-d"])
+    if not db or not Path(db).is_dir():
+        print(f"stub malt-run: database missing {db}", file=sys.stderr)
+        sys.exit(1)
+    inputs = []
+    if "-i" in args:
+        for a in args[args.index("-i") + 1:]:
+            if a.startswith("-"):
+                break
+            inputs.append(a)
+    if not inputs or any(not Path(p).exists() for p in inputs):
+        print(f"stub malt-run: missing input FASTQ(s): {inputs}", file=sys.stderr)
+        sys.exit(1)
+    write("all.rma6", f"MALT_RMA6|db={db}|inputs={','.join(inputs)}\n")
+    print(f"MALT_RUN|db={db}|{' '.join(args)}", file=sys.stderr)
+    print(f"MALT_RUN|db={db}|{' '.join(args)}")
+
+
+def do_maltextract(args):
+    outdir = opt_value(args, ["-o"]) or "results"
+    taxon = opt_value(args, ["-t"])
+    if not taxon or not Path(taxon).exists():
+        print(f"stub MaltExtract: taxon list missing: {taxon}", file=sys.stderr)
+        sys.exit(1)
+    rma6 = []
+    if "-i" in args:
+        for a in args[args.index("-i") + 1:]:
+            if a.startswith("-"):
+                break
+            rma6.append(a)
+    if not rma6 or any(not Path(p).exists() for p in rma6):
+        print(f"stub MaltExtract: missing rma6 input(s): {rma6}", file=sys.stderr)
+        sys.exit(1)
+    ncbi = []
+    if "-r" in args:
+        for a in args[args.index("-r") + 1:]:
+            if a.startswith("-"):
+                break
+            ncbi.append(a)
+    if not ncbi or any(not Path(p).exists() for p in ncbi):
+        print(f"stub MaltExtract: missing NCBI file(s): {ncbi}", file=sys.stderr)
+        sys.exit(1)
+    Path(outdir).mkdir(parents=True, exist_ok=True)
+    write(Path(outdir) / "MaltExtract.log", f"MALT_EXTRACT|{' '.join(args)}\n")
+
+
+def do_postprocessing(args):
+    rdir = opt_value(args, ["-r"]) or "results"
+    taxon = opt_value(args, ["-n"])
+    if not taxon or not Path(taxon).exists():
+        print(f"stub postprocessing.AMPS.r: taxon list missing: {taxon}", file=sys.stderr)
+        sys.exit(1)
+    Path(rdir).mkdir(parents=True, exist_ok=True)
+    write(Path(rdir) / "heatmap_overview_Wevid.pdf", f"AMPS|{rdir}|{' '.join(args)}\n")
+
+
+def do_mapdamage(args):
+    bam = opt_value(args, ["-i"])
+    ref = opt_value(args, ["-r"])
+    rescale_out = opt_value(args, ["--rescale-out"])
+    if not bam or not Path(bam).exists():
+        print(f"stub mapDamage: BAM missing {bam}", file=sys.stderr)
+        sys.exit(1)
+    if not ref or not Path(ref).exists():
+        print(f"stub mapDamage: reference missing {ref}", file=sys.stderr)
+        sys.exit(1)
+    if rescale_out:
+        write(rescale_out, f"MAPDAMAGE_RESCALED|{bam}|{' '.join(args)}\n")
+    else:
+        base = Path(bam).name
+        if base.endswith(".bam"):
+            base = base[:-4]
+        write(
+            Path(f"results_{base}") / "Fragmisincorporation_plot.pdf",
+            f"MAPDAMAGE|{bam}|{' '.join(args)}\n",
+        )
+
+
+def do_pmdtools(args):
+    data = sys.stdin.read()
+    sys.stdout.write(f"PMDTOOLS|{' '.join(args)}|stdin={len(data)}\n")
+
+
+def do_sexdeterrmine_prep(args):
+    outdir = opt_value(args, ["-o"]) or "."
+    Path(outdir).mkdir(parents=True, exist_ok=True)
+    write(Path(outdir) / "ploidy_targets.bed", f"SEXPREP|{' '.join(args)}\n")
+
+
+def do_sexdeterrmine(args):
+    outdir = opt_value(args, ["-o"]) or "results/sexdeterrmine/"
+    name = opt_value(args, ["-n"]) or "sample"
+    Path(outdir).mkdir(parents=True, exist_ok=True)
+    write(Path(outdir) / f"{name}_sexdeterrmine.json", f"SEXDET|{' '.join(args)}\n")
+
+
 HANDLERS = {
     "rename": do_rename,
     "fastqc": do_fastqc,
@@ -720,6 +955,20 @@ HANDLERS = {
     "vcf2genome": do_vcf2genome,
     "multivcfanalyzer": do_multivcfanalyzer,
     "bcftools": do_bcftools,
+    "mtnucratio": do_mtnucratio,
+    "contaminationX": do_contaminationx,
+    "endorS.py": do_endors,
+    "bam": do_bam,
+    "bedtools": do_bedtools,
+    "bbduk.sh": do_bbduk,
+    "kraken2": do_kraken2,
+    "malt-run": do_maltrun,
+    "MaltExtract": do_maltextract,
+    "postprocessing.AMPS.r": do_postprocessing,
+    "mapDamage": do_mapdamage,
+    "pmdtools": do_pmdtools,
+    "sexdeterrmine_prep.py": do_sexdeterrmine_prep,
+    "sexdeterrmine.py": do_sexdeterrmine,
 }
 
 
