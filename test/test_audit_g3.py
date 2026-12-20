@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -94,9 +95,10 @@ def absolute_path_tests(sb):
             "pileupcaller mpileup must receive the absolute BED path unchanged",
         )
         pc = tb.calls_of(calls, "pileupCaller")
+        pc_args = pc[0]["args"] if pc else []
         tb.ok(
-            pc and str(snp) in " ".join(pc[0]["args"]),
-            f"pileupCaller must receive the absolute SNP path unchanged: {tb.flattened(pc)}",
+            pc and "-f" in pc_args and pc_args[pc_args.index("-f") + 1] == str(snp),
+            f"pileupCaller must receive the exact absolute SNP path via -f: {pc_args}",
         )
 
 
@@ -112,29 +114,53 @@ def mtnuc_contamination_tests(sb):
     )
     if res.returncode == 0:
         out = sb.path("results/mtnucratio/S1_rmdup.bam.mtnucratio")
-        js = sb.path("results/mtnucratio/S1_rmdup.bam.json")
+        js = sb.path("results/mtnucratio/S1_rmdup.bam.mtnucratiomtnuc.json")
         tb.ok(
-            out.exists() and "MTNUCRATIO" in out.read_text() and "MT" in out.read_text(),
-            "mtnucratio declared .mtnucratio output missing/wrong",
+            out.exists()
+            and "# of reads on mitochondrium: 2" in out.read_text()
+            and "mt/nuc Ratio: 0.5" in out.read_text(),
+            "mtnucratio declared .mtnucratio output missing/wrong real format",
         )
+        mdata = json.loads(js.read_text()) if js.exists() else {}
         tb.ok(
-            js.exists() and '"header": "MT"' in js.read_text(),
-            "mtnucratio declared .json output missing/wrong",
+            mdata.get("metrics", {}).get("mt_nuc_ratio") == "0.5"
+            and mdata.get("metadata", {}).get("tool_name") == "mtnuccalculator",
+            f"mtnucratio declared .mtnucratiomtnuc.json missing/wrong fields: {mdata}",
         )
         tb.ok(
             not sb.path("results/deduplication/S1/S1_rmdup.bam.mtnucratio").exists()
-            and not sb.path("results/deduplication/S1/S1_rmdup.bam.json").exists(),
-            "mtnucratio must remove adjacent input-dir outputs",
+            and not sb.path(
+                "results/deduplication/S1/S1_rmdup.bam.mtnucratiomtnuc.json"
+            ).exists(),
+            "mtnucratio must remove adjacent input-dir real outputs",
+        )
+        tb.ok(
+            not sb.path("results/deduplication/S1/S1_rmdup.bam.json").exists(),
+            "mtnucratio must not leave/expect a bare .json adjacent file",
         )
         tb.ok(
             not sb.path("results/mtnucratio/S1_rmdup.bam.mtnucratio.mini_fallback_note").exists(),
             "mtnucratio must not write the old empty mini fallback",
         )
 
+    # Header matching is substring like MTtoNucCalculator 0.7: MT matches chrMT.
+    sb.clean()
+    res, _ = sb.run(
+        "run_mtnucratio=true",
+        target="mtnucratio_cohort_S1",
+        env_extra={"STUB_BAM_MT_NAME": "chrMT"},
+        label="mtnucratio chrMT substring match",
+    )
+    tb.ok(
+        res.returncode == 0
+        and sb.path("results/mtnucratio/S1_rmdup.bam.mtnucratiomtnuc.json").exists(),
+        "mtnucratio default MT identifier must match chrMT via substring like real 0.7",
+    )
+
     # Tool failure injection: stale declared outputs are removed, no fake green.
     sb.clean()
     out = sb.path("results/mtnucratio/S1_rmdup.bam.mtnucratio")
-    js = sb.path("results/mtnucratio/S1_rmdup.bam.json")
+    js = sb.path("results/mtnucratio/S1_rmdup.bam.mtnucratiomtnuc.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("STALE_MT\n")
     js.write_text("STALE_JSON\n")
@@ -148,8 +174,11 @@ def mtnuc_contamination_tests(sb):
     tb.ok(not out.exists() and not js.exists(),
           "mtnucratio tool failure must remove stale declared outputs")
     tb.ok(
-        not sb.path("results/deduplication/S1/S1_rmdup.bam.mtnucratio").exists(),
-        "mtnucratio failure must not leave adjacent outputs",
+        not sb.path("results/deduplication/S1/S1_rmdup.bam.mtnucratio").exists()
+        and not sb.path(
+            "results/deduplication/S1/S1_rmdup.bam.mtnucratiomtnuc.json"
+        ).exists(),
+        "mtnucratio failure must not leave adjacent real outputs",
     )
 
     # Exit 0 with no output on an MT-positive BAM is a tool failure, not success.
@@ -162,8 +191,9 @@ def mtnuc_contamination_tests(sb):
         label="mtnucratio exit-0 zero output",
     )
     tb.ok(
-        "did not produce non-empty adjacent" in res.stdout,
-        "mtnucratio exit-0 zero output must fail closed with a clear message",
+        "did not produce non-empty adjacent .mtnucratio and .mtnucratiomtnuc.json outputs"
+        in res.stdout,
+        "mtnucratio exit-0 zero output must fail closed with the real output names",
     )
     tb.ok(not out.exists() and not js.exists(), "zero-output mtnucratio must leave no outputs")
 
@@ -178,14 +208,15 @@ def mtnuc_contamination_tests(sb):
         label="mtnucratio no MT contig",
     )
     tb.ok(
-        "target contig 'MT' is absent" in res.stdout,
-        "mtnucratio must fail closed clearly when the MT contig is absent",
+        "target identifier 'MT' is absent" in res.stdout,
+        "mtnucratio must fail closed clearly when the MT identifier is absent",
     )
     tb.ok(not out.exists() and not js.exists(),
           "missing-MT mtnucratio must not leave stale/empty outputs")
 
-    # Multi-sample nuclear contamination: private scratch, exact one .out/sample,
-    # no shared bam.filelist or temp glob leftovers.
+    # Multi-sample upstream nuclear contamination: samtools index + angsd
+    # -r X:5000000-154900000 -doCounts 1 -iCounts 1 + contamination +
+    # upstream print_x_contamination.py cohort aggregation.
     sb.clean()
     res, calls = sb.run(
         "run_nuclear_contamination=true",
@@ -195,30 +226,71 @@ def mtnuc_contamination_tests(sb):
     )
     if res.returncode == 0:
         for s in ("S1", "S2"):
-            out = sb.path(f"results/nuclear_contamination/{s}_nuclear_contamination.out")
-            txt = sb.path(f"results/nuclear_contamination/{s}_nuclear_contamination.txt")
+            out = sb.path(f"results/nuclear_contamination/{s}.X.contamination.out")
             tb.ok(
-                out.exists() and f"{s}_rmdup.bam" in out.read_text() and "X" in out.read_text(),
-                f"contamination {s}: declared .out missing/wrong",
+                out.exists()
+                and "We have nSNP sites: 100," in out.read_text()
+                and "Method1  new_llh" in out.read_text(),
+                f"contamination {s}: upstream .X.contamination.out missing/wrong",
             )
             tb.ok(
-                txt.exists() and "0.010" in txt.read_text() and "0.020" in txt.read_text(),
-                f"contamination {s}: filtered .txt missing/wrong",
+                not sb.path(
+                    f"results/nuclear_contamination/{s}_nuclear_contamination.out"
+                ).exists(),
+                f"contamination {s}: old fabricated filename must not exist",
             )
-        cc = tb.calls_of(calls, "contaminationX")
+        txt = sb.path("results/nuclear_contamination/nuclear_contamination.txt")
+        js = sb.path("results/nuclear_contamination/nuclear_contamination_mqc.json")
+        tlines = txt.read_text().splitlines() if txt.exists() else []
         tb.ok(
-            len(cc) == 2 and len({c["cwd"] for c in cc}) == 2
-            and all("eager-contam-" in c["cwd"] for c in cc),
-            f"contamination must use distinct per-sample scratch dirs: {[c['cwd'] for c in cc]}",
+            tlines and tlines[0].startswith("Individual\tNum_SNPs\tMethod1_MOM_estimate")
+            and any(line.startswith("S1\t100\t0.01\t0.02") for line in tlines)
+            and any(line.startswith("S2\t100\t0.01\t0.02") for line in tlines),
+            f"print_x_contamination.py summary missing header/sample rows: {tlines[:4]}",
+        )
+        jdata = json.loads(js.read_text()) if js.exists() else {}
+        tb.ok(
+            jdata.get("id") == "nuclear_contamination"
+            and jdata.get("data", {}).get("S1", {}).get("Num_SNPs") == 100
+            and jdata.get("data", {}).get("S2", {}).get("Num_SNPs") == 100,
+            f"nuclear_contamination_mqc.json missing/wrong sample data: {jdata}",
+        )
+        ac = tb.calls_of(calls, "angsd")
+        tb.ok(
+            len(ac) == 2
+            and len({c["cwd"] for c in ac}) == 2
+            and all("eager-contam-" in c["cwd"] for c in ac)
+            and all("-r" in c["args"] and c["args"][c["args"].index("-r") + 1] == "X:5000000-154900000"
+                    and "-doCounts" in c["args"] and "-iCounts" in c["args"]
+                    and c["args"][c["args"].index("-doCounts") + 1] == "1"
+                    and c["args"][c["args"].index("-iCounts") + 1] == "1"
+                    for c in ac),
+            f"nuclear angsd commands wrong: {tb.flattened(ac)}",
+        )
+        cc = tb.calls_of(calls, "contamination")
+        hap = str(sb.path("assets/angsd_resources/HapMapChrX.gz").resolve())
+        tb.ok(
+            len(cc) == 2
+            and len({c["cwd"] for c in cc}) == 2
+            and all("eager-contam-" in c["cwd"] for c in cc)
+            and all(c["args"][c["args"].index("-h") + 1] == hap for c in cc)
+            and all(c["args"][c["args"].index("-a") + 1].endswith(".doCounts.icnts.gz")
+                    for c in cc),
+            f"contamination upstream command wrong: {tb.flattened(cc)}",
         )
         tb.ok(
-            all(not Path(c["cwd"]).exists() for c in cc),
+            all(not Path(c["cwd"]).exists() for c in ac + cc),
             "contamination must remove per-sample scratch dirs after success",
         )
+        idx = [c for c in tb.calls_of(calls, "samtools")
+               if c["args"] and c["args"][0] == "index"]
+        abs_idx = [c for c in idx if any(
+            a.startswith("/") and a.endswith("_rmdup.bam") for a in c["args"])]
         tb.ok(
-            all("-h" in c["args"] and c["args"][c["args"].index("-h") + 1] == "X"
-                for c in cc),
-            "contaminationX must receive the upstream default chrom X",
+            len(abs_idx) == 2
+            and any("S1_rmdup.bam" in " ".join(c["args"]) for c in abs_idx)
+            and any("S2_rmdup.bam" in " ".join(c["args"]) for c in abs_idx),
+            f"nuclear contamination must index both input BAMs: {tb.flattened(idx)}",
         )
         tb.ok(not sb.path("bam.filelist").exists(),
               "contamination must not write shared bam.filelist in workflow root")
@@ -229,35 +301,32 @@ def mtnuc_contamination_tests(sb):
 
     # Failure injection removes stale output.
     sb.clean()
-    out = sb.path("results/nuclear_contamination/S1_nuclear_contamination.out")
+    out = sb.path("results/nuclear_contamination/S1.X.contamination.out")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("STALE_CONTAM\n")
     res, _ = sb.run(
         "run_nuclear_contamination=true",
         target="nuclear_contamination_cohort_S1",
-        env_extra={"STUB_FAIL": "contaminationX"},
+        env_extra={"STUB_FAIL": "contamination"},
         expect=1,
         label="contamination injected failure",
     )
     tb.ok(not out.exists(), "contamination failure must remove stale declared output")
 
-    # print_nuclear_contamination no numeric rows: fail closed and remove output.
+    # Empty contamination report fails closed and leaves no output.
     sb.clean()
     res, _ = sb.run(
         "run_nuclear_contamination=true",
-        target="print_nuclear_contamination_cohort_S1",
-        env_extra={"STUB_CONTAM_MODE": "no_numeric"},
+        target="nuclear_contamination_cohort_S1",
+        env_extra={"STUB_CONTAM_MODE": "empty"},
         expect=1,
-        label="print contamination no numeric rows",
+        label="contamination empty report",
     )
     tb.ok(
-        "no numeric contamination rows" in res.stdout,
-        "print_nuclear_contamination must fail closed when no numeric rows exist",
+        "contamination produced an empty report" in res.stdout,
+        "empty contamination report must fail closed",
     )
-    tb.ok(
-        not sb.path("results/nuclear_contamination/S1_nuclear_contamination.txt").exists(),
-        "print_nuclear_contamination failure must not leave an empty declared output",
-    )
+    tb.ok(not out.exists(), "empty contamination report must leave no declared output")
 
 
 def scratch_tests(sb):
@@ -292,8 +361,9 @@ def scratch_tests(sb):
         tb.ok(
             all("-L" in c["args"] and c["args"][c["args"].index("-L") + 1] == "0"
                 and "-R" in c["args"] and c["args"][c["args"].index("-R") + 1] == "0"
+                and "-c" not in c["args"]
                 for c in bm),
-            "bam_trim must use upstream default clip values 0/0",
+            "bam_trim must use upstream default clip values 0/0 and no -c",
         )
         tb.ok(not sb.path("tmp.bam").exists(),
               "bam_trim must not leave shared tmp.bam in workflow root")
@@ -349,6 +419,10 @@ def scratch_tests(sb):
         tb.ok(
             all(str(absbed) in " ".join(c["args"]) for c in bt),
             "bedtools must receive the absolute annotation path unchanged",
+        )
+        tb.ok(
+            all("-sorted" in c["args"] for c in bt),
+            "bedtools default anno_file_is_unsorted=false must pass -sorted",
         )
         tb.ok(not sb.path("genome.txt").exists(),
               "bedtools must not leave shared genome.txt in workflow root")
@@ -589,6 +663,7 @@ def remaining_branch_tests(sb):
         pm = tb.calls_of(calls, "pmdtools")
         tb.ok(
             pm and all("--UDGminus" in c["args"] for c in pm)
+            and all("--platypus" not in c["args"] for c in pm)
             and all("-n" in c["args"] and c["args"][c["args"].index("-n") + 1] == "10000"
                     for c in pm if "--deamination" in c["args"]),
             f"pmdtools defaults must use --UDGminus and max_reads=10000: {tb.flattened(pm)}",
@@ -617,21 +692,64 @@ def remaining_branch_tests(sb):
             f"default pmdtools must use the unmasked reference without maskfasta: {tb.flattened(calmd)}",
         )
 
-    # sexdeterrmine_prep + sexdeterrmine executed with PATH stubs.
+    # sexdeterrmine_prep + upstream samtools depth | sexdeterrmine contract.
     sb.clean()
     res, calls = sb.run(
         "run_sexdeterrmine=true",
-        target="sexdeterrmine_cohort_S1",
-        label="sexdeterrmine",
+        samples="first:2",
+        target="sexdeterrmine",
+        label="sexdeterrmine upstream cohort",
     )
     if res.returncode == 0:
+        for s in ("S1", "S2"):
+            tb.ok(
+                sb.path(f"results/sexdeterrmine_prep/{s}.bam").exists(),
+                f"sexdeterrmine_prep BAM {s} missing",
+            )
+        txt = sb.path("results/sex_determination/SexDet.txt")
+        js = sb.path("results/sex_determination/sexdeterrmine.json")
+        tlines = txt.read_text().splitlines() if txt.exists() else []
         tb.ok(
-            sb.path("results/reference_genome/sexdeterrmine_prep/ploidy_targets.bed").exists(),
-            "sexdeterrmine_prep output missing",
+            tlines and tlines[0].startswith("#Sample\t#SnpsAut\t#SNPsX")
+            and any(line.startswith("S1_doublestrand.bam\t") for line in tlines)
+            and any(line.startswith("S2_doublestrand.bam\t") for line in tlines),
+            f"SexDet.txt missing upstream header/renamed BAM rows: {tlines[:4]}",
+        )
+        jdata = json.loads(js.read_text()) if js.exists() else {}
+        tb.ok(
+            jdata.get("Metadata", {}).get("tool_name") == "Sex.DetERRmine"
+            and "S1_doublestrand.bam" in jdata and "S2_doublestrand.bam" in jdata,
+            f"sexdeterrmine.json missing upstream metadata/sample keys: {jdata.keys()}",
+        )
+        depth_calls = [c for c in tb.calls_of(calls, "samtools")
+                       if c["args"] and c["args"][0] == "depth"]
+        sd_calls = tb.calls_of(calls, "sexdeterrmine")
+        tb.ok(
+            len(depth_calls) == 1 and len(sd_calls) == 1
+            and "-aa" in depth_calls[0]["args"]
+            and "-q30" in depth_calls[0]["args"]
+            and "-Q30" in depth_calls[0]["args"]
+            and "-f" in depth_calls[0]["args"]
+            and "bamlist.txt" in depth_calls[0]["args"]
+            and "-b" not in depth_calls[0]["args"]
+            and sd_calls[0]["args"] == ["-f", "bamlist.txt"],
+            f"sexdeterrmine commands diverge from upstream: {tb.flattened(depth_calls + sd_calls)}",
         )
         tb.ok(
-            sb.path("results/sexdeterrmine/S1_sexdeterrmine.json").exists(),
-            "sexdeterrmine output missing",
+            depth_calls and "eager-sexdeterrmine." in depth_calls[0]["cwd"]
+            and sd_calls and depth_calls[0]["cwd"] == sd_calls[0]["cwd"],
+            "sexdeterrmine must run samtools depth and sexdeterrmine in the same scratch dir",
+        )
+        tb.ok(
+            depth_calls and not Path(depth_calls[0]["cwd"]).exists(),
+            "sexdeterrmine must remove its scratch dir after success",
+        )
+        tb.ok(
+            not sb.path("results/sexdeterrmine/S1_sexdeterrmine.json").exists()
+            and not sb.path(
+                "results/reference_genome/sexdeterrmine_prep/ploidy_targets.bed"
+            ).exists(),
+            "old fabricated sexdeterrmine outputs must not exist",
         )
 
     # MALT + MaltExtract chain with absolute DB/taxon/NCBI config paths.
@@ -688,6 +806,344 @@ def remaining_branch_tests(sb):
         )
 
 
+def mapdamage_pmdtools_branch_tests(sb):
+    print("== executed mapdamage/pmdtools/sexdeterrmine branch variants + failure injection ==")
+    # mapdamage_downsample != 0 and single_stranded
+    sb.clean()
+    res, calls = sb.run(
+        "damage_calculation_tool=mapdamage",
+        "mapdamage_downsample=500",
+        "single_stranded=true",
+        target="mapdamage_calculation_cohort_S1",
+        label="mapdamage downsample/single",
+    )
+    if res.returncode == 0:
+        md = tb.calls_of(calls, "mapDamage")
+        args = md[0]["args"] if md else []
+        tb.ok(
+            "-n" in args and args[args.index("-n") + 1] == "500"
+            and "--downsample-seed=1" in args and "--single-stranded" in args,
+            f"mapdamage downsample/single flags wrong: {args}",
+        )
+
+    # rescale_length_5p/3p != 0
+    sb.clean()
+    res, calls = sb.run(
+        "run_mapdamage_rescaling=true",
+        "rescale_length_5p=3",
+        "rescale_length_3p=5",
+        "single_stranded=true",
+        target="mapdamage_rescaling_cohort_S1",
+        label="mapdamage rescale lengths/single",
+    )
+    if res.returncode == 0:
+        md = tb.calls_of(calls, "mapDamage")
+        args = md[0]["args"] if md else []
+        tb.ok(
+            "--rescale-length-5p=3" in args and "--rescale-length-3p=5" in args
+            and "--single-stranded" in args,
+            f"mapdamage rescale 5p/3p/single flags wrong: {args}",
+        )
+
+    # mapDamage stale-output clearing + failure injection for both rules.
+    sb.clean()
+    out = sb.path("results/mapdamage/results_S1_rmdup/Fragmisincorporation_plot.pdf")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("STALE_MAPDAMAGE\n")
+    res, _ = sb.run(
+        "damage_calculation_tool=mapdamage",
+        target="mapdamage_calculation_cohort_S1",
+        env_extra={"STUB_FAIL": "mapDamage"},
+        expect=1,
+        label="mapdamage calculation failure injection",
+    )
+    tb.ok(not out.exists(), "mapdamage calculation failure must clear stale output")
+    sb.clean()
+    out = sb.path("results/damage_rescaling/S1_rmdup_rescaled.bam")
+    bai = sb.path("results/damage_rescaling/S1_rmdup_rescaled.bam.bai")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("STALE_RESCALED\n")
+    bai.write_text("STALE_BAI\n")
+    res, _ = sb.run(
+        "run_mapdamage_rescaling=true",
+        target="mapdamage_rescaling_cohort_S1",
+        env_extra={"STUB_FAIL": "mapDamage"},
+        expect=1,
+        label="mapdamage rescaling failure injection",
+    )
+    tb.ok(not out.exists() and not bai.exists(),
+          "mapdamage rescaling failure must clear stale bam/bai")
+
+    # pmdtools: udg_type half/full, --platypus, large_ref -c indexing.
+    for udg, treat in (("none", "--UDGminus"), ("half", "--UDGhalf"), ("full", "--CpG")):
+        sb.clean()
+        res, calls = sb.run(
+            "run_pmdtools=true",
+            f"udg_type={udg}",
+            "large_ref=true",
+            "pmdtools_platypus=true",
+            target="pmdtools_cohort_S1",
+            label=f"pmdtools udg={udg} platypus large_ref",
+        )
+        if res.returncode == 0:
+            pm = tb.calls_of(calls, "pmdtools")
+            tb.ok(
+                pm and all(treat in c["args"] for c in pm)
+                and any("--platypus" in c["args"] for c in pm),
+                f"pmdtools udg={udg} treatment/platypus wrong: {tb.flattened(pm)}",
+            )
+            idx = [c for c in tb.calls_of(calls, "samtools")
+                   if c["args"] and c["args"][0] == "index"
+                   and any("S1.pmd.bam" in a for a in c["args"])]
+            tb.ok(
+                idx and any("-c" in c["args"] for c in idx),
+                f"pmdtools large_ref=true must use samtools index -c: {tb.flattened(idx)}",
+            )
+
+    # pmdtools_masked carries the same udg/platypus/large_ref behavior.
+    sb.clean()
+    bed = sb.path("external-pmd2.bed").resolve()
+    bed.write_text("chr1\t0\t10\n")
+    res, calls = sb.run(
+        "run_pmdtools=true",
+        "pmdtools_reference_mask=true",
+        f"pmdtools_mask_bed={bed}",
+        "udg_type=half",
+        "large_ref=true",
+        "pmdtools_platypus=true",
+        target=["mask_reference_for_pmdtools", "pmdtools_masked_cohort_S1"],
+        label="pmdtools_masked udg=half platypus large_ref",
+    )
+    if res.returncode == 0:
+        pm = tb.calls_of(calls, "pmdtools")
+        idx = [c for c in tb.calls_of(calls, "samtools")
+               if c["args"] and c["args"][0] == "index"
+               and any("S1.pmd.bam" in a for a in c["args"])]
+        tb.ok(
+            pm and all("--UDGhalf" in c["args"] for c in pm)
+            and any("--platypus" in c["args"] for c in pm)
+            and idx and any("-c" in c["args"] for c in idx),
+            "pmdtools_masked must honor udg/platypus/large_ref",
+        )
+
+    # sexdeterrmine single_stranded + bedfile + failure injection.
+    sb.clean()
+    bed = sb.path("external-sexdet.bed").resolve()
+    bed.write_text("chr1\t0\t10\n")
+    res, calls = sb.run(
+        "run_sexdeterrmine=true",
+        "single_stranded=true",
+        f"sexdeterrmine_bedfile={bed}",
+        samples="first:1",
+        target="sexdeterrmine",
+        label="sexdeterrmine single+bed",
+    )
+    if res.returncode == 0:
+        depth_calls = [c for c in tb.calls_of(calls, "samtools")
+                       if c["args"] and c["args"][0] == "depth"]
+        tb.ok(
+            depth_calls and "-b" in depth_calls[0]["args"]
+            and depth_calls[0]["args"][depth_calls[0]["args"].index("-b") + 1] == str(bed),
+            f"sexdeterrmine_bedfile must pass -b <bed>: {tb.flattened(depth_calls)}",
+        )
+        txt = sb.path("results/sex_determination/SexDet.txt")
+        tb.ok(
+            txt.exists() and any(
+                line.startswith("S1_singlestrand.bam\t")
+                for line in txt.read_text().splitlines()
+            ),
+            "single_stranded=true must name BAMs *_singlestrand.bam in SexDet.txt",
+        )
+
+    sb.clean()
+    txt = sb.path("results/sex_determination/SexDet.txt")
+    js = sb.path("results/sex_determination/sexdeterrmine.json")
+    txt.parent.mkdir(parents=True, exist_ok=True)
+    txt.write_text("STALE_SEXDET\n")
+    js.write_text("STALE_JSON\n")
+    res, _ = sb.run(
+        "run_sexdeterrmine=true",
+        target="sexdeterrmine",
+        env_extra={"STUB_FAIL": "sexdeterrmine"},
+        expect=1,
+        label="sexdeterrmine failure injection",
+    )
+    tb.ok(not txt.exists() and not js.exists(),
+          "sexdeterrmine failure must clear stale SexDet.txt/json")
+
+
+def typed_parameter_tests(sb):
+    print("== executed typed parameter branches (bt2/circularfilter/bam_trim/angsd/multivcf/bedtools) ==")
+    presets = [
+        ("end-to-end", "no-preset", ""),
+        ("end-to-end", "very-fast", "--very-fast"),
+        ("end-to-end", "fast", "--fast"),
+        ("end-to-end", "sensitive", "--sensitive"),
+        ("end-to-end", "very-sensitive", "--very-sensitive"),
+        ("local", "no-preset", ""),
+        ("local", "very-fast", "--very-fast-local"),
+        ("local", "fast", "--fast-local"),
+        ("local", "sensitive", "--sensitive-local"),
+        ("local", "very-sensitive", "--very-sensitive-local"),
+    ]
+    for align, sens, flag in presets:
+        sb.clean()
+        res, calls = sb.run(
+            "mapper=bowtie2",
+            f"bt2_alignmode={align}",
+            f"bt2_sensitivity={sens}",
+            target="bowtie2_cohort_S1",
+            label=f"bowtie2 {align}/{sens}",
+        )
+        if res.returncode == 0:
+            bt = tb.calls_of(calls, "bowtie2")
+            args = bt[0]["args"] if bt else []
+            known_presets = {
+                "--very-fast", "--fast", "--sensitive", "--very-sensitive",
+                "--very-fast-local", "--fast-local", "--sensitive-local",
+                "--very-sensitive-local",
+            }
+            preset_flags = [a for a in args if a in known_presets]
+            if flag:
+                tb.ok(flag in args, f"bowtie2 {align}/{sens} missing {flag}: {args}")
+            else:
+                tb.ok(not preset_flags,
+                      f"bowtie2 {align}/no-preset must not pass preset flags: {args}")
+
+    sb.clean()
+    res, calls = sb.run(
+        "mapper=bowtie2",
+        "skip_adapterremoval=true",
+        "bt2n=1",
+        "bt2l=20",
+        "bt2_trim5=2",
+        "bt2_trim3=3",
+        "bt2_maxins=700",
+        target="bowtie2_cohort_S1",
+        label="bowtie2 N/L/trim/maxins",
+    )
+    if res.returncode == 0:
+        args = tb.calls_of(calls, "bowtie2")[0]["args"]
+        for flag, value in (("-N", "1"), ("-L", "20"), ("--trim5", "2"),
+                            ("--trim3", "3"), ("--maxins", "700")):
+            tb.ok(flag in args and args[args.index(flag) + 1] == value,
+                  f"bowtie2 custom {flag} {value} missing: {args}")
+
+    sb.clean()
+    res, calls = sb.run(
+        "mapper=circularmapper",
+        "circulartarget=chr1",
+        "circularextension=100",
+        "circularfilter=true",
+        target="circularmapper_cohort_S1",
+        label="circularmapper filter=true",
+    )
+    if res.returncode == 0:
+        rg = tb.calls_of(calls, "realignsamfile")
+        args = rg[0]["args"] if rg else []
+        tb.ok(
+            "-f" in args and args[args.index("-f") + 1] == "true"
+            and "-x" in args and args[args.index("-x") + 1] == "true",
+            f"circularfilter=true must pass upstream '-f true -x true': {args}",
+        )
+
+    # bam_trim: udg_type/strandedness clip selection + softclip + full skip.
+    trim_cases = [
+        ("half", False, "11", "12", "udghalf", True,
+         {"bamutils_clip_double_stranded_half_udg_left": "11",
+          "bamutils_clip_double_stranded_half_udg_right": "12",
+          "bamutils_softclip": "true"}),
+        ("none", True, "21", "22", "udgnone", False,
+         {"bamutils_clip_single_stranded_none_udg_left": "21",
+          "bamutils_clip_single_stranded_none_udg_right": "22"}),
+        ("half", True, "31", "32", "udghalf", False,
+         {"bamutils_clip_single_stranded_half_udg_left": "31",
+          "bamutils_clip_single_stranded_half_udg_right": "32"}),
+    ]
+    for udg, single, left, right, suffix, soft, overrides in trim_cases:
+        sb.clean()
+        args = ["run_trim_bam=true", f"udg_type={udg}",
+                f"single_stranded={'true' if single else 'false'}"]
+        args += [f"{k}={v}" for k, v in overrides.items()]
+        res, calls = sb.run(
+            *args,
+            target="bam_trim_cohort_S1",
+            label=f"bam_trim {udg}/single={single}",
+        )
+        if res.returncode == 0:
+            out = sb.path(f"results/trimmed_bam/S1_{suffix}.trimmed.bam")
+            tb.ok(out.exists() and sb.path(f"{out}.bai").exists(),
+                  f"bam_trim {udg}/single={single}: output missing ({out})")
+            bargs = tb.calls_of(calls, "bam")[0]["args"]
+            tb.ok(
+                "-L" in bargs and bargs[bargs.index("-L") + 1] == left
+                and "-R" in bargs and bargs[bargs.index("-R") + 1] == right
+                and (("-c" in bargs) == soft),
+                f"bam_trim clip selection wrong ({udg}/single={single}): {bargs}",
+            )
+    sb.clean()
+    res, calls = sb.run("run_trim_bam=true", "udg_type=full",
+                        label="bam_trim udg_type=full skip")
+    tb.ok(
+        res.returncode == 0 and not tb.calls_of(calls, "bam")
+        and not sb.path("results/trimmed_bam/S1_udgfull.trimmed.bam").exists(),
+        "bam_trim must skip udg_type=full like upstream",
+    )
+
+    # write_allele_frequencies=true
+    sb.clean()
+    res, calls = sb.run(
+        "run_genotyping=true",
+        "genotyping_tool=ug",
+        "run_multivcfanalyzer=true",
+        "write_allele_frequencies=true",
+        samples="first:2",
+        target="multivcfanalyzer",
+        label="multivcf write_allele_frequencies=true",
+    )
+    if res.returncode == 0:
+        mv = tb.calls_of(calls, "multivcfanalyzer")
+        margs = mv[0]["args"] if mv else []
+        tb.ok("T" in margs and "F" not in margs,
+              f"write_allele_frequencies=true must pass T: {margs}")
+
+    # anno_file_is_unsorted=true
+    sb.clean()
+    absbed = sb.path("external-unsorted.bed").resolve()
+    absbed.write_text("chr1\t0\t10\n")
+    res, calls = sb.run(
+        "run_bedtools_coverage=true",
+        f"anno_file={absbed}",
+        "anno_file_is_unsorted=true",
+        target="bedtools_coverage_cohort_S1",
+        label="bedtools unsorted=true",
+    )
+    if res.returncode == 0:
+        bt = tb.calls_of(calls, "bedtools")
+        tb.ok(bt and all("-sorted" not in c["args"] for c in bt),
+              f"anno_file_is_unsorted=true must omit -sorted: {tb.flattened(bt)}")
+
+    # angsd_createfasta=true with random and non-random fasta method
+    for method, expected in (("random", "1"), ("majority", "2")):
+        sb.clean()
+        res, calls = sb.run(
+            "run_genotyping=true",
+            "genotyping_tool=angsd",
+            "angsd_createfasta=true",
+            f"angsd_fastamethod={method}",
+            target="genotyping_angsd_cohort_S1",
+            label=f"angsd createfasta fastamethod={method}",
+        )
+        if res.returncode == 0:
+            aargs = tb.calls_of(calls, "angsd")[0]["args"]
+            tb.ok(
+                "-doFasta" in aargs
+                and aargs[aargs.index("-doFasta") + 1] == expected
+                and "-doCounts" in aargs and aargs[aargs.index("-doCounts") + 1] == "1",
+                f"angsd_createfasta=true method={method} must pass -doFasta {expected} -doCounts 1: {aargs}",
+            )
+
+
 def genotyping_default_tests(sb):
     print("== executed default genotyping / bcftools auto-source tests ==")
     for tool, source in (
@@ -728,6 +1184,8 @@ def main():
         mtnuc_contamination_tests(sb)
         scratch_tests(sb)
         remaining_branch_tests(sb)
+        mapdamage_pmdtools_branch_tests(sb)
+        typed_parameter_tests(sb)
         genotyping_default_tests(sb)
     finally:
         sb.close()

@@ -37,10 +37,10 @@ STUB_NAMES = [
     "damageprofiler", "qualimap", "multiqc", "extract_map_reads.py",
     "pileupCaller", "eigenstrat_snp_coverage", "bgzip", "gatk3", "gatk",
     "freebayes", "angsd", "vcf2genome", "multivcfanalyzer", "bcftools",
-    "mtnucratio", "contaminationX", "endorS.py", "bam", "bedtools",
+    "mtnucratio", "contamination", "endorS.py", "bam", "bedtools",
     "bbduk.sh", "kraken2", "malt-run", "MaltExtract",
     "postprocessing.AMPS.r", "mapDamage", "pmdtools",
-    "sexdeterrmine_prep.py", "sexdeterrmine.py",
+    "sexdeterrmine",
 ]
 
 FAILURES = []
@@ -351,6 +351,12 @@ def static_checks():
         "run_trim_bam": False,
         "bamutils_clip_double_stranded_none_udg_left": 0,
         "bamutils_clip_double_stranded_none_udg_right": 0,
+        "bamutils_clip_double_stranded_half_udg_left": 0,
+        "bamutils_clip_double_stranded_half_udg_right": 0,
+        "bamutils_clip_single_stranded_none_udg_left": 0,
+        "bamutils_clip_single_stranded_none_udg_right": 0,
+        "bamutils_clip_single_stranded_half_udg_left": 0,
+        "bamutils_clip_single_stranded_half_udg_right": 0,
         "bamutils_softclip": False,
         "run_genotyping": False,
         "genotyping_source": "raw",
@@ -437,13 +443,22 @@ def static_checks():
         "bcftools_stats_source": "auto",  # port auto-source selector
         "kraken2_db": "",
         "malt_db": "",  # upstream single `database`
-        "sexdeterrmine_prep_s": 1000000,
-        "sexdeterrmine_s": 1000000,
+        "sexdeterrmine_bedfile": "",  # upstream null
         "pmdtools_reference_mask": False,  # upstream null (off)
     }
     for key, expected in documented_deviations.items():
         ok(key in config and config[key] == expected,
            f"documented deviation {key} must stay {expected!r}, got {config.get(key)!r}")
+    # Upstream defaults intentionally not exposed (fixed representation or
+    # non-applicable upstream-only knobs); document rather than silently omit.
+    upstream_not_exposed = {
+        "bam_filter_minreadlength": "port implements upstream minreadlength-0 branches only",
+        "vcf2genome_outfile": "upstream default empty; port uses {sample}.fasta",
+        "vcf2genome_header": "upstream default empty; port uses sample name",
+        "clip_adapters_list": "upstream default null (single adapter pair only)",
+    }
+    for key, reason in upstream_not_exposed.items():
+        ok(key not in config, f"unexpected unlisted upstream key {key}: {reason}")
 
 
 # ---------------------------------------------------------------------------
@@ -1551,6 +1566,8 @@ def hostremoval_and_failure(sb):
            f"hostremoval: must use canonical read_input pair: {joined}")
         ok("-m remove" in joined,
            f"hostremoval must use upstream default mode 'remove': {joined}")
+        ok("-merged" in joined,
+           f"hostremoval default collapsed path must pass upstream -merged: {joined}")
         ok(sb.path("results/hostremoved_fastq/S1.mapped.hostremoved.fwd.fq.gz").exists()
            and sb.path("results/hostremoved_fastq/S1.mapped.hostremoved.rev.fq.gz").exists(),
            "hostremoval outputs missing")

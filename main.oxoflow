@@ -149,6 +149,12 @@ post_ar_trim_tail2 = 7
 run_trim_bam = false
 bamutils_clip_double_stranded_none_udg_left = 0
 bamutils_clip_double_stranded_none_udg_right = 0
+bamutils_clip_double_stranded_half_udg_left = 0
+bamutils_clip_double_stranded_half_udg_right = 0
+bamutils_clip_single_stranded_none_udg_left = 0
+bamutils_clip_single_stranded_none_udg_right = 0
+bamutils_clip_single_stranded_half_udg_left = 0
+bamutils_clip_single_stranded_half_udg_right = 0
 bamutils_softclip = false
 # Upstream bowtie2 defaults (local + sensitive; Cahill 2018 / Poullet 2020).
 bt2_alignmode = "local"
@@ -201,8 +207,9 @@ min_base_coverage = 5
 min_allele_freq_hom = 0.9
 min_allele_freq_het = 0.9
 run_sexdeterrmine = false
-sexdeterrmine_prep_s = 1000000
-sexdeterrmine_s = 1000000
+# Optional BED restricting Sex.DetERRmine to SNP positions (upstream
+# sexdeterrmine_bedfile; empty means no -b filter).
+sexdeterrmine_bedfile = ""
 run_mtnucratio = false
 mtnucratio_header = "MT"
 run_nuclear_contamination = false

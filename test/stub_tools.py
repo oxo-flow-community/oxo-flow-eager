@@ -192,8 +192,9 @@ def do_samtools(args):
             print("@HD\tVN:1.6\tSO:coordinate")
             print("@SQ\tSN:chr1\tLN:1800")
             print("@SQ\tSN:chr2\tLN:700")
-            if stub_env("STUB_BAM_HAS_MT") == "1":
-                print("@SQ\tSN:MT\tLN:16569")
+            mt_name = stub_env("STUB_BAM_MT_NAME")
+            if stub_env("STUB_BAM_HAS_MT") == "1" or mt_name:
+                print(f"@SQ\tSN:{mt_name or 'MT'}\tLN:16569")
             return
         if "-Sb" in rest:
             sys.stdout.write(sys.stdin.read())
@@ -206,6 +207,25 @@ def do_samtools(args):
         print(f"VIEW_{kind}|{bam}|{' '.join(rest)}")
     elif sub == "calmd":
         print("CALMD|" + "|".join(rest))
+    elif sub == "depth":
+        bamlist = opt_value(rest, ["-f"])
+        bed = opt_value(rest, ["-b"])
+        if not bamlist or not Path(bamlist).exists():
+            print(f"stub samtools depth: -f bamlist missing {bamlist}", file=sys.stderr)
+            sys.exit(1)
+        names = [x.strip() for x in Path(bamlist).read_text().splitlines() if x.strip()]
+        if not names or any(not Path(n).exists() for n in names):
+            print(f"stub samtools depth: invalid BAM list {names}", file=sys.stderr)
+            sys.exit(1)
+        if bed and not Path(bed).exists():
+            print(f"stub samtools depth: BED missing {bed}", file=sys.stderr)
+            sys.exit(1)
+        if "-aa" not in rest or "-q30" not in rest or "-Q30" not in rest:
+            print(f"stub samtools depth: unexpected flags {' '.join(rest)}", file=sys.stderr)
+            sys.exit(1)
+        print("1\t100" + "\t1" * len(names))
+        print("X\t100" + "\t1" * len(names))
+        print("Y\t100" + "\t0" * len(names))
     elif sub == "fastq":
         try:
             sys.stdin.read()
@@ -562,6 +582,10 @@ def do_extract_map_reads(args):
 
 
 def do_pileupcaller(args):
+    snp = opt_value(args, ["-f"])
+    if snp and not Path(snp).exists():
+        print(f"stub pileupCaller: SNP file missing {snp}", file=sys.stderr)
+        sys.exit(1)
     try:
         sys.stdin.read()
     except Exception:
@@ -640,6 +664,17 @@ def do_freebayes(args):
 
 def do_angsd(args):
     out = opt_value(args, ["-out"])
+    if "-i" in args and "-bam" not in args:
+        bam = opt_value(args, ["-i"])
+        region = opt_value(args, ["-r"])
+        if not bam or not Path(bam).exists():
+            print(f"stub angsd counts: BAM missing {bam}", file=sys.stderr)
+            sys.exit(1)
+        if "1" not in args or "-doCounts" not in args or "-iCounts" not in args:
+            print(f"stub angsd counts: expected -doCounts 1 -iCounts 1: {args}", file=sys.stderr)
+            sys.exit(1)
+        write_gz(f"{out}.icnts.gz", f"ANGSD_ICNTS|{bam}|region={region}|{' '.join(args)}\n")
+        return
     bamfile = opt_value(args, ["-bam"])
     if not bamfile or not Path(bamfile).exists():
         print(f"stub angsd: bam filelist missing {bamfile}", file=sys.stderr)
@@ -716,31 +751,53 @@ def do_mtnucratio(args):
         sys.exit(1)
     if mode == "zero":
         return
-    write(f"{bam}.mtnucratio", f"MTNUCRATIO|{bam}|{header}\n")
-    write(f"{bam}.json", json.dumps({"bam": bam, "header": header}) + "\n")
-
-
-def do_contaminationx(args):
-    filelist = opt_value(args, ["-b"])
-    chrom = opt_value(args, ["-h"])
-    if not filelist or not Path(filelist).exists():
-        print(f"stub contaminationX: filelist missing {filelist}", file=sys.stderr)
-        sys.exit(1)
-    lines = [x for x in Path(filelist).read_text().splitlines() if x.strip()]
-    if not lines or not Path(lines[0]).exists():
-        print(f"stub contaminationX: BAM missing in {filelist}", file=sys.stderr)
-        sys.exit(1)
-    name = Path(filelist).name.split(".")[0] or "sample"
-    mode = stub_env("STUB_CONTAM_MODE") or "ok"
-    if mode == "zero":
-        return
-    if mode == "no_numeric":
-        write(f"{name}_rmdup.bam.X.contamination.out", "no numeric contamination rows\n")
-        return
+    out_txt = f"{bam}.mtnucratio"
+    out_json = out_txt + "mtnuc.json"
     write(
-        f"{name}_rmdup.bam.X.contamination.out",
-        f"0.010\t{chrom}\t{lines[0]}\n0.020\t{chrom}\t{lines[0]}\n",
+        out_txt,
+        "# of reads on mitochondrium: 2\n"
+        "AVG Coverage on MT: 1.0\n"
+        "# of reads on nuclear chromosomes: 5\n"
+        "AVG Coverage on nuclear chromosomes: 2.0\n"
+        "mt/nuc Ratio: 0.5\n",
     )
+    write(
+        out_json,
+        json.dumps(
+            {
+                "metrics": {
+                    "mtreads": 2,
+                    "mt_cov_avg": 1.0,
+                    "nucreads": 5,
+                    "nuc_cov_avg": 2.0,
+                    "mt_nuc_ratio": "0.5",
+                },
+                "metadata": {
+                    "sample_name": Path(bam).name,
+                    "tool_name": "mtnuccalculator",
+                    "version": "0.7",
+                },
+            },
+            indent=2,
+        ),
+    )
+
+
+def do_contamination(args):
+    icnts = opt_value(args, ["-a"])
+    hapmap = opt_value(args, ["-h"])
+    if not icnts or not Path(icnts).exists():
+        print(f"stub contamination: counts missing {icnts}", file=sys.stderr)
+        sys.exit(1)
+    if not hapmap or not Path(hapmap).exists():
+        print(f"stub contamination: HapMap missing {hapmap}", file=sys.stderr)
+        sys.exit(1)
+    mode = stub_env("STUB_CONTAM_MODE") or "ok"
+    if mode == "empty":
+        return
+    print("We have nSNP sites: 100, total", file=sys.stderr)
+    print("Method1  new_llh a:0 b:0.01 c:0.02 d:0.03 e:0.04", file=sys.stderr)
+    print("Method2  new_llh a:0 b:0.05 c:0.06 d:0.07 e:0.08", file=sys.stderr)
 
 
 def do_endors(args):
@@ -912,17 +969,38 @@ def do_pmdtools(args):
     sys.stdout.write(f"PMDTOOLS|{' '.join(args)}|stdin={len(data)}\n")
 
 
-def do_sexdeterrmine_prep(args):
-    outdir = opt_value(args, ["-o"]) or "."
-    Path(outdir).mkdir(parents=True, exist_ok=True)
-    write(Path(outdir) / "ploidy_targets.bed", f"SEXPREP|{' '.join(args)}\n")
-
-
 def do_sexdeterrmine(args):
-    outdir = opt_value(args, ["-o"]) or "results/sexdeterrmine/"
-    name = opt_value(args, ["-n"]) or "sample"
-    Path(outdir).mkdir(parents=True, exist_ok=True)
-    write(Path(outdir) / f"{name}_sexdeterrmine.json", f"SEXDET|{' '.join(args)}\n")
+    bamlist = opt_value(args, ["-f"])
+    if not bamlist or not Path(bamlist).exists():
+        print(f"stub sexdeterrmine: -f bamlist missing {bamlist}", file=sys.stderr)
+        sys.exit(1)
+    samples = [x.strip() for x in Path(bamlist).read_text().splitlines() if x.strip()]
+    if not samples or any(not Path(s).exists() for s in samples):
+        print(f"stub sexdeterrmine: invalid BAM list {samples}", file=sys.stderr)
+        sys.exit(1)
+    depth_rows = [x for x in sys.stdin.read().splitlines() if x.strip()]
+    if not depth_rows:
+        print("stub sexdeterrmine: empty depth input", file=sys.stderr)
+        sys.exit(1)
+    print(
+        "#Sample\t#SnpsAut\t#SNPsX\t#SnpsY\tNrAut\tNrX\tNrY\tx-rate\ty-rate\tErr(x-rate)\tErr(y-rate)"
+    )
+    data = {"Metadata": {"tool_name": "Sex.DetERRmine", "version": "1.1.2"}}
+    for name in samples:
+        print(f"{name}\t1\t1\t1\t1\t1\t0\t1.0\t0.0\t0.0\t0.0")
+        data[name] = {
+            "Snps Autosomal": 1,
+            "XSnps": 1,
+            "YSnps": 1,
+            "NR Aut": 1,
+            "NrX": 1,
+            "NrY": 0,
+            "RateX": 1.0,
+            "RateY": 0.0,
+            "RateErrX": 0.0,
+            "RateErrY": 0.0,
+        }
+    write("sexdeterrmine.json", json.dumps(data, indent=2))
 
 
 HANDLERS = {
@@ -956,7 +1034,7 @@ HANDLERS = {
     "multivcfanalyzer": do_multivcfanalyzer,
     "bcftools": do_bcftools,
     "mtnucratio": do_mtnucratio,
-    "contaminationX": do_contaminationx,
+    "contamination": do_contamination,
     "endorS.py": do_endors,
     "bam": do_bam,
     "bedtools": do_bedtools,
@@ -967,8 +1045,7 @@ HANDLERS = {
     "postprocessing.AMPS.r": do_postprocessing,
     "mapDamage": do_mapdamage,
     "pmdtools": do_pmdtools,
-    "sexdeterrmine_prep.py": do_sexdeterrmine_prep,
-    "sexdeterrmine.py": do_sexdeterrmine,
+    "sexdeterrmine": do_sexdeterrmine,
 }
 
 

@@ -9,11 +9,12 @@ name = "branches"
 # flags in [config] (defaults = upstream defaults, i.e. all off).
 # Default-path rules run in the single conda environment (envs/eager.yaml)
 # via [defaults] conda. Optional non-default branches resolve tools from PATH
-# (no container-absolute paths): endor_spy requires the upstream `endorS.py`
-# helper, nuclear_contamination requires the `contaminationX` helper, and the
-# sexdeterrmine/extract_map_reads helpers are not pinned in envs/eager.yaml;
-# those optional branches fail fast with a clear error if their helper is
-# absent and remain off by default.
+# (no container-absolute paths): nuclear_contamination uses pinned
+# samtools/angsd/contamination plus bundled HapMapChrX.gz and
+# scripts/print_x_contamination.py; sexdeterrmine uses pinned samtools and
+# sexdeterrmine; endor_spy requires the upstream `endorS.py` helper and
+# hostremoval requires `extract_map_reads.py`, which are not pinned in
+# envs/eager.yaml (those branches fail fast if the helper is absent).
 #
 # Ported here (were listed as excluded):
 #   unzip_reference, bwamem, make_bt2_index, bowtie2, circulargenerator,
@@ -418,6 +419,10 @@ rootpath() {
     *) printf '%s/%s' "$ROOT" "$1" ;;
   esac
 }
+if [ -z "{config.input_bam}" ]; then
+  echo "[oxo-flow-eager] error: bam_input=true requires input_bam." >&2
+  exit 1
+fi
 mkdir -p results/convert_bam
 rm -f results/convert_bam/{sample}_R1.tmp.fastq results/convert_bam/{sample}_R1.tmp.fastq.gz \
       results/convert_bam/{sample}_R2.tmp.fastq results/convert_bam/{sample}_R2.tmp.fastq.gz \
@@ -470,6 +475,10 @@ rootpath() {
     *) printf '%s/%s' "$ROOT" "$1" ;;
   esac
 }
+if [ -z "{config.input_bam}" ]; then
+  echo "[oxo-flow-eager] error: bam_input=true requires input_bam." >&2
+  exit 1
+fi
 mkdir -p results/mapping/bwa
 rm -f results/mapping/bwa/{sample}_PE.mapped.bam results/mapping/bwa/{sample}_PE.mapped.bam.bai
 cp "$(rootpath "{input[0]}")" results/mapping/bwa/{sample}_PE.mapped.bam
@@ -511,7 +520,10 @@ rootpath() {
 }
 mkdir -p results/hostremoved_fastq
 rm -f results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz
-extract_map_reads.py "$(rootpath "{input[0]}")" "$(rootpath "{input[1]}")" -rev "$(rootpath "{input[2]}")" -m {config.hostremoval_mode} -of "results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz" -or "results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz" -t {threads}
+samtools index "$(rootpath "{input[0]}")"
+MERGED=""
+if [ "{config.skip_collapse}" != "true" ]; then MERGED="-merged"; fi
+extract_map_reads.py "$(rootpath "{input[0]}")" "$(rootpath "{input[1]}")" -rev "$(rootpath "{input[2]}")" -m {config.hostremoval_mode} $MERGED -of "results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz" -or "results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz" -t {threads}
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -683,6 +695,10 @@ rootpath() {
   esac
 }
 mkdir -p results/bedtools
+if [ -z "{config.anno_file}" ]; then
+  echo "[oxo-flow-eager] error: run_bedtools_coverage requires anno_file." >&2
+  exit 1
+fi
 BREADTH="results/bedtools/{sample}_rmdup.breadth.gz"
 DEPTH="results/bedtools/{sample}_rmdup.depth.gz"
 rm -f -- "$BREADTH" "$DEPTH"
@@ -770,10 +786,10 @@ time_limit = "4h"
 # ------------------------------------------------------------------
 [[rules]]
 name = "bam_trim"
-description = "bam trimBam damage trimming (upstream bam_trim, double-stranded none-UDG clip values)"
-when = "config.run_trim_bam"
+description = "bam trimBam damage trimming (upstream bam_trim; skips udg_type=full, selects clip values by strandedness/udg_type)"
+when = "config.run_trim_bam && config.udg_type != 'full'"
 input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
-output = ["results/trimmed_bam/{sample}_udgnone.trimmed.bam", "results/trimmed_bam/{sample}_udgnone.trimmed.bam.bai"]
+output = ["results/trimmed_bam/{sample}_udg{config.udg_type}.trimmed.bam", "results/trimmed_bam/{sample}_udg{config.udg_type}.trimmed.bam.bai"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
@@ -784,7 +800,7 @@ rootpath() {
   esac
 }
 mkdir -p results/trimmed_bam
-OUT="results/trimmed_bam/{sample}_udgnone.trimmed.bam"
+OUT="results/trimmed_bam/{sample}_udg{config.udg_type}.trimmed.bam"
 BAI="${OUT}.bai"
 rm -f -- "$OUT" "$BAI"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/eager-bamtrim-{sample}.XXXXXX")
@@ -796,7 +812,24 @@ cleanup() {
 trap cleanup EXIT
 SOFTCLIP=""
 if [ "{config.bamutils_softclip}" = "true" ]; then SOFTCLIP="-c"; fi
-bam trimBam "$(rootpath "{input[0]}")" "$SCRATCH/{sample}.trimmed.bam" -L {config.bamutils_clip_double_stranded_none_udg_left} -R {config.bamutils_clip_double_stranded_none_udg_right} $SOFTCLIP
+if [ "{config.single_stranded}" = "true" ]; then
+  if [ "{config.udg_type}" = "half" ]; then
+    LEFT={config.bamutils_clip_single_stranded_half_udg_left}
+    RIGHT={config.bamutils_clip_single_stranded_half_udg_right}
+  else
+    LEFT={config.bamutils_clip_single_stranded_none_udg_left}
+    RIGHT={config.bamutils_clip_single_stranded_none_udg_right}
+  fi
+else
+  if [ "{config.udg_type}" = "half" ]; then
+    LEFT={config.bamutils_clip_double_stranded_half_udg_left}
+    RIGHT={config.bamutils_clip_double_stranded_half_udg_right}
+  else
+    LEFT={config.bamutils_clip_double_stranded_none_udg_left}
+    RIGHT={config.bamutils_clip_double_stranded_none_udg_right}
+  fi
+fi
+bam trimBam "$(rootpath "{input[0]}")" "$SCRATCH/{sample}.trimmed.bam" -L "$LEFT" -R "$RIGHT" $SOFTCLIP
 if [ ! -s "$SCRATCH/{sample}.trimmed.bam" ]; then
   echo "[oxo-flow-eager] error: bam trimBam produced no output." >&2
   exit 1
@@ -1218,19 +1251,34 @@ time_limit = "24h"
 
 # ------------------------------------------------------------------
 # B24  SEXDETERMINE_PREP / SEXDETERMINE (params.run_sexdeterrmine)
+#      Upstream: per-library BAM rename to *_<strandedness>strand.bam, then
+#      samtools depth -aa -q30 -Q30 [-b bed] -f bamlist.txt | sexdeterrmine
+#      -f bamlist.txt > SexDet.txt (Sex.DetERRmine also writes
+#      sexdeterrmine.json). The cohort rule reproduces the upstream
+#      strandedness-suffixed BAM names in its private scratch.
 # ------------------------------------------------------------------
 [[rules]]
 name = "sexdeterrmine_prep"
-description = "Prepare sexdeterrmine BED files (upstream sexdeterrmine_prep)"
+description = "Stage the deduplicated BAM for Sex.DetERRmine (upstream sexdeterrmine_prep rename)"
 when = "config.run_sexdeterrmine"
-input = ["results/reference_genome/fasta_index/reference.fa"]
-output = ["results/reference_genome/sexdeterrmine_prep/ploidy_targets.bed"]
+input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
+output = ["results/sexdeterrmine_prep/{sample}.bam"]
 shell = '''
 set -euo pipefail
-mkdir -p results/reference_genome/sexdeterrmine_prep
-sexdeterrmine_prep.py -r "{input[0]}" -s {config.sexdeterrmine_prep_s} -o results/reference_genome/sexdeterrmine_prep/
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/sexdeterrmine_prep
+OUT="results/sexdeterrmine_prep/{sample}.bam"
+rm -f -- "$OUT"
+cp "$(rootpath "{input[0]}")" "$OUT"
+test -s "$OUT"
 '''
-tags = ["reference"]
+tags = ["stats", "sex"]
 
 [rules.resources]
 threads = 1
@@ -1239,22 +1287,86 @@ time_limit = "4h"
 
 [[rules]]
 name = "sexdeterrmine"
-description = "Sex determination from X/Y coverage (upstream sexdeterrmine)"
+description = "Sex determination from X/Y coverage (upstream sexdeterrmine: samtools depth | sexdeterrmine)"
 when = "config.run_sexdeterrmine"
-input = [
-    "results/deduplication/{sample}/{sample}_rmdup.bam",
-    "results/reference_genome/sexdeterrmine_prep/ploidy_targets.bed",
+input = []
+expand_inputs = [
+    { pattern = "results/sexdeterrmine_prep/{sample}.bam", variables = { sample = "config.samples_list" } }
 ]
-output = ["results/sexdeterrmine/{sample}_sexdeterrmine.json"]
+output = [
+    "results/sex_determination/SexDet.txt",
+    "results/sex_determination/sexdeterrmine.json",
+]
 shell = '''
 set -euo pipefail
-mkdir -p results/sexdeterrmine
-sexdeterrmine.py -b "{input[0]}" -r results/reference_genome/sexdeterrmine_prep/ploidy_targets.bed -s {config.sexdeterrmine_s} -o results/sexdeterrmine/ -n {sample}
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+OUT_DIR="$ROOT/results/sex_determination"
+OUT_TXT="$OUT_DIR/SexDet.txt"
+OUT_JSON="$OUT_DIR/sexdeterrmine.json"
+TMP_TXT="${OUT_TXT}.tmp.$$"
+TMP_JSON="${OUT_JSON}.tmp.$$"
+mkdir -p "$OUT_DIR"
+rm -f -- "$OUT_TXT" "$OUT_JSON" "$TMP_TXT" "$TMP_JSON"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/eager-sexdeterrmine.XXXXXX")
+cleanup() {
+  rc=$?
+  rm -rf -- "$SCRATCH"
+  rm -f -- "$TMP_TXT" "$TMP_JSON"
+  if [ "$rc" -ne 0 ]; then rm -f -- "$OUT_TXT" "$OUT_JSON"; fi
+}
+trap cleanup EXIT
+STRANDEDNESS="double"
+if [ "{config.single_stranded}" = "true" ]; then STRANDEDNESS="single"; fi
+count=0
+for f in {input}; do
+  src="$(rootpath "$f")"
+  if [ ! -s "$src" ]; then
+    echo "[oxo-flow-eager] error: sexdeterrmine BAM missing/empty: $src" >&2
+    exit 1
+  fi
+  base=$(basename "$src" .bam)
+  ln -s "$src" "$SCRATCH/${base}_${STRANDEDNESS}strand.bam"
+  count=$((count + 1))
+done
+if [ "$count" -eq 0 ]; then
+  echo "[oxo-flow-eager] error: sexdeterrmine resolved no BAM inputs." >&2
+  exit 1
+fi
+cd "$SCRATCH"
+for b in *.bam; do printf '%s\n' "$b"; done | LC_ALL=C sort > bamlist.txt
+if [ ! -s bamlist.txt ]; then
+  echo "[oxo-flow-eager] error: sexdeterrmine bamlist.txt is empty." >&2
+  exit 1
+fi
+BED_ARGS=()
+if [ -n "{config.sexdeterrmine_bedfile}" ]; then
+  BED="$(rootpath "{config.sexdeterrmine_bedfile}")"
+  if [ ! -s "$BED" ]; then
+    echo "[oxo-flow-eager] error: sexdeterrmine_bedfile missing/empty: $BED" >&2
+    exit 1
+  fi
+  BED_ARGS=(-b "$BED")
+fi
+samtools depth -aa -q30 -Q30 ${BED_ARGS[@]+"${BED_ARGS[@]}"} -f bamlist.txt | sexdeterrmine -f bamlist.txt > "$SCRATCH/SexDet.txt"
+test -s "$SCRATCH/SexDet.txt"
+test -s "$SCRATCH/sexdeterrmine.json"
+cp "$SCRATCH/SexDet.txt" "$TMP_TXT"
+cp "$SCRATCH/sexdeterrmine.json" "$TMP_JSON"
+mv "$TMP_TXT" "$OUT_TXT"
+mv "$TMP_JSON" "$OUT_JSON"
+test -s "$OUT_TXT"
+test -s "$OUT_JSON"
 '''
 tags = ["stats", "sex"]
 
 [rules.resources]
-threads = 1
+threads = 2
 memory = "4G"
 time_limit = "8h"
 
@@ -1266,7 +1378,7 @@ name = "mtnucratio"
 description = "Mitochondrial-to-nuclear ratio (upstream mtnucratio)"
 when = "config.run_mtnucratio"
 input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
-output = ["results/mtnucratio/{sample}_rmdup.bam.mtnucratio", "results/mtnucratio/{sample}_rmdup.bam.json"]
+output = ["results/mtnucratio/{sample}_rmdup.bam.mtnucratio", "results/mtnucratio/{sample}_rmdup.bam.mtnucratiomtnuc.json"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
@@ -1279,9 +1391,9 @@ rootpath() {
 mkdir -p results/mtnucratio
 BAM="$(rootpath "{input[0]}")"
 OUT="results/mtnucratio/{sample}_rmdup.bam.mtnucratio"
-JSON="results/mtnucratio/{sample}_rmdup.bam.json"
+JSON="results/mtnucratio/{sample}_rmdup.bam.mtnucratiomtnuc.json"
 ADJ_MT="${BAM}.mtnucratio"
-ADJ_JSON="${BAM}.json"
+ADJ_JSON="${BAM}.mtnucratiomtnuc.json"
 TMP_MT="${OUT}.tmp.$$"
 TMP_JSON="${JSON}.tmp.$$"
 rm -f -- "$OUT" "$JSON" "$ADJ_MT" "$ADJ_JSON" "$TMP_MT" "$TMP_JSON"
@@ -1293,16 +1405,15 @@ cleanup() {
   if [ "$rc" -ne 0 ]; then rm -f -- "$OUT" "$JSON" "$ADJ_MT" "$ADJ_JSON"; fi
 }
 trap cleanup EXIT
-# Fail closed on a reference/BAM without the requested MT contig: the real
-# tool exits 0 without writing outputs there, which previously produced empty
-# "successful" outputs. Empty outputs are never a valid mtnucratio verdict.
+# Match MTNucRatioCalculator 0.7's header lookup: it tests each @SQ header
+# chunk with String.contains(mtidentifier), so default MT matches chrMT.
 HEADER=$(samtools view -H "$BAM")
 MT_PRESENT=0
-if printf '%s\n' "$HEADER" | awk -v target="{config.mtnucratio_header}" '$1=="@SQ" {for (i=1;i<=NF;i++) if ($i ~ /^SN:/) {n=substr($i,4); if (n==target) found=1}} END {exit(found ? 0 : 1)}'; then
+if printf '%s\n' "$HEADER" | awk -v target="{config.mtnucratio_header}" '$1=="@SQ" && index($0, target) > 0 {found=1} END {exit(found ? 0 : 1)}'; then
   MT_PRESENT=1
 fi
 if [ "$MT_PRESENT" -ne 1 ]; then
-  echo "[oxo-flow-eager] error: mtnucratio target contig '{config.mtnucratio_header}' is absent from the BAM header; refusing empty/fake-success outputs (use a reference with that contig or set mtnucratio_header)." >&2
+  echo "[oxo-flow-eager] error: mtnucratio target identifier '{config.mtnucratio_header}' is absent from the BAM @SQ headers; refusing fake-success outputs (use a reference with that contig or set mtnucratio_header)." >&2
   exit 1
 fi
 if mtnucratio -Xmx$(( {effective_memory_mb} * 3 / 4 ))m "$BAM" "{config.mtnucratio_header}" > "$SCRATCH/mtnucratio.log" 2>&1; then
@@ -1317,9 +1428,12 @@ if [ "$rc" -ne 0 ]; then
 fi
 if [ ! -s "$ADJ_MT" ] || [ ! -s "$ADJ_JSON" ]; then
   cat "$SCRATCH/mtnucratio.log" >&2
-  echo "[oxo-flow-eager] error: mtnucratio exited 0 but did not produce non-empty adjacent .mtnucratio and .json outputs." >&2
+  echo "[oxo-flow-eager] error: mtnucratio exited 0 but did not produce non-empty adjacent .mtnucratio and .mtnucratiomtnuc.json outputs." >&2
   exit 1
 fi
+grep -q '^# of reads on mitochondrium:' "$ADJ_MT" || { echo "[oxo-flow-eager] error: unexpected mtnucratio text output format." >&2; exit 1; }
+grep -q '^mt/nuc Ratio:' "$ADJ_MT" || { echo "[oxo-flow-eager] error: mtnucratio text output lacks mt/nuc Ratio." >&2; exit 1; }
+grep -q '"metrics"' "$ADJ_JSON" || { echo "[oxo-flow-eager] error: mtnucratio JSON output lacks metrics." >&2; exit 1; }
 cp "$ADJ_MT" "$TMP_MT"
 cp "$ADJ_JSON" "$TMP_JSON"
 mv "$TMP_MT" "$OUT"
@@ -1341,10 +1455,10 @@ time_limit = "8h"
 # ------------------------------------------------------------------
 [[rules]]
 name = "nuclear_contamination"
-description = "ANGSD X-chromosome contamination estimate (upstream nuclear_contamination)"
+description = "ANGSD X-chromosome contamination estimate (upstream nuclear_contamination: samtools index + angsd counts + contamination)"
 when = "config.run_nuclear_contamination"
 input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
-output = ["results/nuclear_contamination/{sample}_nuclear_contamination.out"]
+output = ["results/nuclear_contamination/{sample}.X.contamination.out"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
@@ -1355,17 +1469,23 @@ rootpath() {
   esac
 }
 CHROM="{config.contamination_chrom_name}"
+HAPMAP="$(rootpath "assets/angsd_resources/HapMapChrX.gz")"
 if [ -z "$CHROM" ]; then
   echo "[oxo-flow-eager] error: contamination_chrom_name must not be empty." >&2
   exit 1
 fi
-CONTAM_BIN=$(command -v contaminationX 2>/dev/null || true)
-if [ -z "$CONTAM_BIN" ]; then
-  echo "[oxo-flow-eager] error: contaminationX helper not found on PATH; install it or leave run_nuclear_contamination=false." >&2
+for tool in samtools angsd contamination; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "[oxo-flow-eager] error: required upstream tool '$tool' not found on PATH." >&2
+    exit 1
+  fi
+done
+if [ ! -s "$HAPMAP" ]; then
+  echo "[oxo-flow-eager] error: upstream HapMapChrX.gz asset missing/empty at $HAPMAP." >&2
   exit 1
 fi
-mkdir -p results/nuclear_contamination
-OUT="results/nuclear_contamination/{sample}_nuclear_contamination.out"
+mkdir -p "$ROOT/results/nuclear_contamination"
+OUT="$ROOT/results/nuclear_contamination/{sample}.X.contamination.out"
 TMP_OUT="${OUT}.tmp.$$"
 rm -f -- "$OUT" "$TMP_OUT"
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/eager-contam-{sample}.XXXXXX")
@@ -1377,27 +1497,31 @@ cleanup() {
 }
 trap cleanup EXIT
 BAM="$(rootpath "{input[0]}")"
-printf '%s\n' "$BAM" > "$SCRATCH/{sample}.bam.filelist"
-(
-  cd "$SCRATCH"
-  if [ -x "$CONTAM_BIN" ]; then
-    "$CONTAM_BIN" -b "{sample}.bam.filelist" -h "$CHROM"
-  else
-    sh "$CONTAM_BIN" -b "{sample}.bam.filelist" -h "$CHROM"
-  fi
-)
-shopt -s nullglob
-outs=("$SCRATCH"/*.out)
-shopt -u nullglob
-if [ "${#outs[@]}" -ne 1 ]; then
-  echo "[oxo-flow-eager] error: contaminationX must produce exactly one .out file (found ${#outs[@]})." >&2
+samtools index "$BAM"
+cd "$SCRATCH"
+if angsd -i "$BAM" -r "${CHROM}:5000000-154900000" -doCounts 1 -iCounts 1 -minMapQ 30 -minQ 30 -out "{sample}.doCounts" > angsd.log 2>&1; then
+  rc=0
+else
+  rc=$?
+fi
+if [ "$rc" -ne 0 ]; then
+  cat angsd.log >&2
+  echo "[oxo-flow-eager] error: angsd failed with exit $rc for nuclear contamination." >&2
+  exit "$rc"
+fi
+ICNTS="{sample}.doCounts.icnts.gz"
+if [ ! -s "$ICNTS" ]; then
+  cat angsd.log >&2
+  echo "[oxo-flow-eager] error: angsd produced no count file $ICNTS." >&2
   exit 1
 fi
-if [ ! -s "${outs[0]}" ]; then
-  echo "[oxo-flow-eager] error: contaminationX produced an empty .out file." >&2
+contamination -a "$ICNTS" -h "$HAPMAP" 2> "{sample}.X.contamination.out" > contamination.stdout
+if [ ! -s "{sample}.X.contamination.out" ]; then
+  cat contamination.stdout >&2 || true
+  echo "[oxo-flow-eager] error: contamination produced an empty report." >&2
   exit 1
 fi
-cp "${outs[0]}" "$TMP_OUT"
+cp "{sample}.X.contamination.out" "$TMP_OUT"
 mv "$TMP_OUT" "$OUT"
 test -s "$OUT"
 '''
@@ -1410,10 +1534,16 @@ time_limit = "24h"
 
 [[rules]]
 name = "print_nuclear_contamination"
-description = "Report nuclear contamination (upstream print_nuclear_contamination)"
+description = "Report and aggregate nuclear contamination with upstream print_x_contamination.py"
 when = "config.run_nuclear_contamination"
-input = ["results/nuclear_contamination/{sample}_nuclear_contamination.out"]
-output = ["results/nuclear_contamination/{sample}_nuclear_contamination.txt"]
+input = []
+expand_inputs = [
+    { pattern = "results/nuclear_contamination/{sample}.X.contamination.out", variables = { sample = "config.samples_list" } }
+]
+output = [
+    "results/nuclear_contamination/nuclear_contamination.txt",
+    "results/nuclear_contamination/nuclear_contamination_mqc.json",
+]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
@@ -1423,28 +1553,44 @@ rootpath() {
     *) printf '%s/%s' "$ROOT" "$1" ;;
   esac
 }
-IN="$(rootpath "{input[0]}")"
-OUT="results/nuclear_contamination/{sample}_nuclear_contamination.txt"
-TMP_OUT="${OUT}.tmp.$$"
-mkdir -p results/nuclear_contamination
-rm -f -- "$OUT" "$TMP_OUT"
-trap 'rm -f -- "$TMP_OUT"' EXIT
-if [ ! -s "$IN" ]; then
-  echo "[oxo-flow-eager] error: nuclear contamination input is missing or empty: $IN" >&2
-  exit 1
-fi
-if grep -E '^[0-9]' "$IN" > "$TMP_OUT"; then
-  if [ ! -s "$TMP_OUT" ]; then
-    echo "[oxo-flow-eager] error: no numeric contamination rows were extracted from $IN." >&2
+OUT_DIR="$ROOT/results/nuclear_contamination"
+OUT_TXT="$OUT_DIR/nuclear_contamination.txt"
+OUT_JSON="$OUT_DIR/nuclear_contamination_mqc.json"
+TMP_TXT="${OUT_TXT}.tmp.$$"
+TMP_JSON="${OUT_JSON}.tmp.$$"
+mkdir -p "$OUT_DIR"
+rm -f -- "$OUT_TXT" "$OUT_JSON" "$TMP_TXT" "$TMP_JSON"
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/eager-print-contam.XXXXXX")
+cleanup() {
+  rc=$?
+  rm -rf -- "$SCRATCH"
+  rm -f -- "$TMP_TXT" "$TMP_JSON"
+  if [ "$rc" -ne 0 ]; then rm -f -- "$OUT_TXT" "$OUT_JSON"; fi
+}
+trap cleanup EXIT
+INPUTS=()
+for f in {input}; do
+  p="$(rootpath "$f")"
+  if [ ! -s "$p" ]; then
+    echo "[oxo-flow-eager] error: contamination report missing/empty: $p" >&2
     exit 1
   fi
-else
-  rc=$?
-  echo "[oxo-flow-eager] error: no numeric contamination rows found in $IN (grep exit $rc)." >&2
+  INPUTS+=("$p")
+done
+if [ "${#INPUTS[@]}" -eq 0 ]; then
+  echo "[oxo-flow-eager] error: no nuclear contamination reports resolved." >&2
   exit 1
 fi
-mv "$TMP_OUT" "$OUT"
-test -s "$OUT"
+cd "$SCRATCH"
+python3 "$ROOT/scripts/print_x_contamination.py" "${INPUTS[@]}"
+test -s nuclear_contamination.txt
+test -s nuclear_contamination_mqc.json
+cp nuclear_contamination.txt "$TMP_TXT"
+cp nuclear_contamination_mqc.json "$TMP_JSON"
+mv "$TMP_TXT" "$OUT_TXT"
+mv "$TMP_JSON" "$OUT_JSON"
+test -s "$OUT_TXT"
+test -s "$OUT_JSON"
 '''
 tags = ["stats", "contamination"]
 
@@ -1466,12 +1612,19 @@ shell = '''
 set -euo pipefail
 mkdir -p results/mapdamage
 cd results/mapdamage
+OUT="results_{sample}_rmdup"
+rm -rf -- "$OUT"
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then rm -rf -- "$OUT"; fi
+}
+trap cleanup EXIT
 SINGLE_STRANDED=""
 if [ "{config.single_stranded}" = "true" ]; then SINGLE_STRANDED="--single-stranded"; fi
 DOWNSAMPLE=""
 if [ "{config.mapdamage_downsample}" -ne 0 ]; then DOWNSAMPLE="-n {config.mapdamage_downsample} --downsample-seed=1"; fi
 mapDamage -i "$OLDPWD/{input[0]}" -r "$OLDPWD/results/reference_genome/fasta_index/reference.fa" $SINGLE_STRANDED $DOWNSAMPLE --ymax={config.mapdamage_yaxis} --no-stats
-test -s "results_{sample}_rmdup/Fragmisincorporation_plot.pdf"
+test -s "$OUT/Fragmisincorporation_plot.pdf"
 '''
 tags = ["damage", "stats"]
 
@@ -1493,20 +1646,28 @@ shell = '''
 set -euo pipefail
 mkdir -p results/damage_rescaling
 cd results/damage_rescaling
+OUT="{sample}_rmdup_rescaled.bam"
+BAI="${OUT}.bai"
+rm -f -- "$OUT" "$BAI"
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f -- "$OUT" "$BAI"; fi
+}
+trap cleanup EXIT
 SINGLE_STRANDED=""
 if [ "{config.single_stranded}" = "true" ]; then SINGLE_STRANDED="--single-stranded"; fi
 R5=""
 if [ "{config.rescale_length_5p}" -ne 0 ]; then R5="--rescale-length-5p={config.rescale_length_5p}"; fi
 R3=""
 if [ "{config.rescale_length_3p}" -ne 0 ]; then R3="--rescale-length-3p={config.rescale_length_3p}"; fi
-mapDamage -i "$OLDPWD/{input[0]}" -r "$OLDPWD/results/reference_genome/fasta_index/reference.fa" --rescale --rescale-out="{sample}_rmdup_rescaled.bam" --seq-length={config.rescale_seqlength} $R5 $R3 $SINGLE_STRANDED
-test -s "{sample}_rmdup_rescaled.bam"
+mapDamage -i "$OLDPWD/{input[0]}" -r "$OLDPWD/results/reference_genome/fasta_index/reference.fa" --rescale --rescale-out="$OUT" --seq-length={config.rescale_seqlength} $R5 $R3 $SINGLE_STRANDED
+test -s "$OUT"
 if [ "{config.large_ref}" = "true" ]; then
-  samtools index -c {sample}_rmdup_rescaled.bam {sample}_rmdup_rescaled.bam.bai
+  samtools index -c "$OUT" "$BAI"
 else
-  samtools index {sample}_rmdup_rescaled.bam
+  samtools index "$OUT"
 fi
-test -s "{sample}_rmdup_rescaled.bam.bai"
+test -s "$BAI"
 '''
 tags = ["damage", "bam"]
 
@@ -1527,7 +1688,12 @@ output = ["results/reference_genome/masked_reference/reference_masked.fa"]
 shell = '''
 set -euo pipefail
 mkdir -p results/reference_genome/masked_reference
+if [ -z "{config.pmdtools_mask_bed}" ]; then
+  echo "[oxo-flow-eager] error: pmdtools_reference_mask=true requires pmdtools_mask_bed." >&2
+  exit 1
+fi
 bedtools maskfasta -fi "{input[0]}" -bed "{input[1]}" -fo "results/reference_genome/masked_reference/reference_masked.fa"
+test -s "results/reference_genome/masked_reference/reference_masked.fa"
 '''
 tags = ["reference"]
 
@@ -1567,12 +1733,19 @@ case "{config.udg_type}" in
 esac
 PLATYPUS=""
 if [ "{config.pmdtools_platypus}" = "true" ]; then PLATYPUS="--platypus"; fi
+index_pmd() {
+  if [ "{config.large_ref}" = "true" ]; then
+    samtools index -c {sample}.pmd.bam {sample}.pmd.bam.bai
+  else
+    samtools index {sample}.pmd.bam
+  fi
+}
 samtools calmd "$(rootpath "{input[0]}")" "$REF" | pmdtools --threshold {config.pmdtools_threshold} $TREATMENT --header | samtools view -Sb - > {sample}.pmd.bam
-trap 'if [[ $? == 141 ]]; then echo "Shutting samtools early due to -n parameter" && samtools index {sample}.pmd.bam; exit 0; fi' EXIT
+trap 'if [[ $? == 141 ]]; then echo "Shutting samtools early due to -n parameter" && index_pmd; exit 0; fi' EXIT
 samtools calmd "$(rootpath "{input[0]}")" "$REF" | pmdtools --deamination $PLATYPUS --range {config.pmdtools_range} $TREATMENT -n {config.pmdtools_max_reads} > {sample}.cpg.range.{config.pmdtools_range}.txt
 test -s {sample}.pmd.bam
 test -s {sample}.cpg.range.{config.pmdtools_range}.txt
-samtools index {sample}.pmd.bam
+index_pmd
 test -s {sample}.pmd.bam.bai
 '''
 tags = ["damage", "bam"]
@@ -1612,12 +1785,19 @@ case "{config.udg_type}" in
 esac
 PLATYPUS=""
 if [ "{config.pmdtools_platypus}" = "true" ]; then PLATYPUS="--platypus"; fi
+index_pmd() {
+  if [ "{config.large_ref}" = "true" ]; then
+    samtools index -c {sample}.pmd.bam {sample}.pmd.bam.bai
+  else
+    samtools index {sample}.pmd.bam
+  fi
+}
 samtools calmd "$(rootpath "{input[0]}")" "$REF" | pmdtools --threshold {config.pmdtools_threshold} $TREATMENT --header | samtools view -Sb - > {sample}.pmd.bam
-trap 'if [[ $? == 141 ]]; then echo "Shutting samtools early due to -n parameter" && samtools index {sample}.pmd.bam; exit 0; fi' EXIT
+trap 'if [[ $? == 141 ]]; then echo "Shutting samtools early due to -n parameter" && index_pmd; exit 0; fi' EXIT
 samtools calmd "$(rootpath "{input[0]}")" "$REF" | pmdtools --deamination $PLATYPUS --range {config.pmdtools_range} $TREATMENT -n {config.pmdtools_max_reads} > {sample}.cpg.range.{config.pmdtools_range}.txt
 test -s {sample}.pmd.bam
 test -s {sample}.cpg.range.{config.pmdtools_range}.txt
-samtools index {sample}.pmd.bam
+index_pmd
 test -s {sample}.pmd.bam.bai
 '''
 tags = ["damage", "bam"]
@@ -1869,12 +2049,29 @@ if [ -z "{config.malt_db}" ]; then
 fi
 if [ "{config.metagenomic_complexity_filter}" = "true" ]; then
   # entropy-filtered reads (upstream names the bbduk output after the input fastq)
-  FQS=""
+  FQS=()
   for s in $(echo {config.samples_list} | tr ',' ' '); do
-    FQS="$FQS $ROOT/results/metagenomic_complexity_filter/$s.unmapped.fastq.gz_lowcomplexityremoved.fq.gz"
+    f="$ROOT/results/metagenomic_complexity_filter/$s.unmapped.fastq.gz_lowcomplexityremoved.fq.gz"
+    if [ ! -s "$f" ]; then
+      echo "[oxo-flow-eager] error: complexity-filtered FASTQ missing/empty: $f" >&2
+      exit 1
+    fi
+    FQS+=("$f")
   done
 else
-  FQS=$(for f in {input}; do echo -n "$(rootpath "$f") "; done)
+  FQS=()
+  for f in {input}; do
+    p="$(rootpath "$f")"
+    if [ ! -s "$p" ]; then
+      echo "[oxo-flow-eager] error: unmapped FASTQ missing/empty: $p" >&2
+      exit 1
+    fi
+    FQS+=("$p")
+  done
+fi
+if [ "${#FQS[@]}" -eq 0 ]; then
+  echo "[oxo-flow-eager] error: MALT resolved no input FASTQs." >&2
+  exit 1
 fi
 SAM_OUT=""
 if [ "{config.malt_sam_output}" = "true" ]; then SAM_OUT="-a . -f SAM"; fi
@@ -1886,7 +2083,8 @@ else
 fi
 mkdir -p results/metagenomic_classification/malt
 cd results/metagenomic_classification/malt
-malt-run -J-Xmx$(( {effective_memory_mb} / 1024 ))g -t {threads} -v -o . -d "$(rootpath "{config.malt_db}")" $SAM_OUT -id {config.percent_identity} -m {config.malt_mode} -at {config.malt_alignment_mode} -top {config.malt_top_percent} $MIN_SUPP -mq {config.malt_max_queries} --memoryMode {config.malt_memory_mode} -i $FQS 2>&1 | tee malt.log
+malt-run -J-Xmx$(( {effective_memory_mb} / 1024 ))g -t {threads} -v -o . -d "$(rootpath "{config.malt_db}")" $SAM_OUT -id {config.percent_identity} -m {config.malt_mode} -at {config.malt_alignment_mode} -top {config.malt_top_percent} $MIN_SUPP -mq {config.malt_max_queries} --memoryMode {config.malt_memory_mode} -i "${FQS[@]}" 2>&1 | tee malt.log
+test -s malt.log
 '''
 tags = ["metagenomic"]
 
@@ -1918,6 +2116,11 @@ if [ -z "{config.maltextract_taxon_list}" ] || [ -z "{config.maltextract_ncbifil
   echo "[oxo-flow-eager] error: run_maltextract requires maltextract_taxon_list (taxon list file) and maltextract_ncbifiles (NCBI taxonomy files)." >&2
   exit 1
 fi
+TAXON_LIST="$(rootpath "{config.maltextract_taxon_list}")"
+if [ ! -s "$TAXON_LIST" ]; then
+  echo "[oxo-flow-eager] error: maltextract_taxon_list missing/empty: $TAXON_LIST" >&2
+  exit 1
+fi
 DESTACK=""; DOWNSAM=""; DUPREMO=""; MATCHES=""; MEGSUM=""; TOPALN=""; SS=""
 if [ "{config.maltextract_destackingoff}" = "true" ]; then DESTACK="--destackingOff"; fi
 if [ "{config.maltextract_downsamplingoff}" = "true" ]; then DOWNSAM="--downSampOff"; fi
@@ -1926,14 +2129,23 @@ if [ "{config.maltextract_matches}" = "true" ]; then MATCHES="--matches"; fi
 if [ "{config.maltextract_megansummary}" = "true" ]; then MEGSUM="--meganSummary"; fi
 if [ "{config.maltextract_topalignment}" = "true" ]; then TOPALN="--useTopAlignment"; fi
 if [ "{config.single_stranded}" = "true" ]; then SS="--singleStranded"; fi
-NCBI=""
+NCBI=()
 for f in $(echo "{config.maltextract_ncbifiles}" | tr ',' ' '); do
-  NCBI="$NCBI $(rootpath "$f")"
+  p="$(rootpath "$f")"
+  if [ ! -s "$p" ]; then
+    echo "[oxo-flow-eager] error: maltextract NCBI file missing/empty: $p" >&2
+    exit 1
+  fi
+  NCBI+=("$p")
 done
+if [ "${#NCBI[@]}" -eq 0 ]; then
+  echo "[oxo-flow-eager] error: maltextract_ncbifiles resolved no files." >&2
+  exit 1
+fi
 mkdir -p results/maltextract
 cd results/maltextract
-MaltExtract -Xmx$(( {effective_memory_mb} / 1024 ))g -t "$(rootpath "{config.maltextract_taxon_list}")" -i $ROOT/results/metagenomic_classification/malt/*.rma6 -o results/ -r $NCBI -p {threads} -f {config.maltextract_filter} -a {config.maltextract_toppercent} --minPI {config.maltextract_percentidentity} $DESTACK $DOWNSAM $DUPREMO $MATCHES $MEGSUM $TOPALN $SS
-postprocessing.AMPS.r -r results/ -m {config.maltextract_filter} -t {threads} -n "$(rootpath "{config.maltextract_taxon_list}")" -j
+MaltExtract -Xmx$(( {effective_memory_mb} / 1024 ))g -t "$TAXON_LIST" -i $ROOT/results/metagenomic_classification/malt/*.rma6 -o results/ -r "${NCBI[@]}" -p {threads} -f {config.maltextract_filter} -a {config.maltextract_toppercent} --minPI {config.maltextract_percentidentity} $DESTACK $DOWNSAM $DUPREMO $MATCHES $MEGSUM $TOPALN $SS
+postprocessing.AMPS.r -r results/ -m {config.maltextract_filter} -t {threads} -n "$TAXON_LIST" -j
 '''
 tags = ["metagenomic"]
 
