@@ -112,4 +112,7 @@ python3 test/test_branches.py --engine "$OXO"
 echo "==> executed G3 audit regression tests (abspaths, scratch, fake-green branches)"
 python3 test/test_audit_g3.py --engine "$OXO"
 
+echo "==> executed 2026-12-21 audit tests (single-stranded genotyping twins, MultiQC staging/fail-closed)"
+python3 test/test_audit_2026_12_21.py --engine "$OXO"
+
 echo "PASS"

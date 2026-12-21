@@ -1513,7 +1513,7 @@ time_limit = "4h"
 #      Single-instance fan-in over all samples' deduplicated BAMs:
 #      samtools mpileup -B --ignore-RG -q 30 -Q 30 [-l <bed>] -f
 #      <fasta> <bams> | pileupCaller --randomHaploid --sampleNames
-#      <comma list> [-f <snp>] -e pileupcaller.double. -l/-f render
+#      <comma list> [-f <snp>] -e pileupcaller.<strandedness>. -l/-f render
 #      only when pileupcaller_bedfile/pileupcaller_snpfile are set,
 #      exactly like upstream's dummy-file check (main.nf 2608-2609);
 #      when they are unset the rule fails fast with upstream's
@@ -1522,11 +1522,22 @@ time_limit = "4h"
 #      lives in the rule shell. Declared outputs are the three files
 #      real pileupCaller 1.5.2 writes with -e (snp/geno/ind); it does
 #      not write eigenstratgeno or sites.
+#
+#      Strandedness mirrors upstream genotyping_pileupcaller (main.nf
+#      2610-2625) via two mutually exclusive rules:
+#        single_stranded=false -> genotyping_pileupcaller:
+#          configured transitions mode, -e pileupcaller.double
+#        single_stranded=true  -> genotyping_pileupcaller_single:
+#          --singleStrandMode, NO transition filter (upstream sets
+#          transitions_mode="" for strandedness == "single"), and
+#          -e pileupcaller.single
+#      Each twin clears both double/single prefixes before running so a
+#      mode switch cannot leave stale outputs from the other library type.
 # ------------------------------------------------------------------
 [[rules]]
 name = "genotyping_pileupcaller"
-description = "Pileup genotyping with samtools mpileup + pileupCaller (off by default, same as upstream)"
-when = "config.run_genotyping && config.genotyping_tool == 'pileupcaller'"
+description = "Pileup genotyping with samtools mpileup + pileupCaller (double-stranded libraries; off by default, same as upstream)"
+when = "config.run_genotyping && config.genotyping_tool == 'pileupcaller' && !config.single_stranded"
 input = [
     "results/reference_genome/fasta_index/reference.fa",
     "results/reference_genome/fasta_index/reference.fa.fai",
@@ -1610,9 +1621,117 @@ for b in "${BAMS[@]}"; do
 done
 mkdir -p results/genotyping
 cd results/genotyping
-rm -f pileupcaller.double.snp pileupcaller.double.geno pileupcaller.double.ind
+rm -f pileupcaller.double.snp pileupcaller.double.geno pileupcaller.double.ind pileupcaller.single.snp pileupcaller.single.geno pileupcaller.single.ind
 # shellcheck disable=SC2086
 samtools mpileup -B --ignore-RG -q {config.pileupcaller_min_map_quality} -Q {config.pileupcaller_min_base_quality} ${BED_ARGS[@]+"${BED_ARGS[@]}"} -f "$REF_FASTA" "${BAMS[@]}" | pileupCaller --{config.pileupcaller_method} $TRANSITIONS --sampleNames {config.samples_list} ${SNP_ARGS[@]+"${SNP_ARGS[@]}"} -e pileupcaller.double
+'''
+tags = ["genotyping"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "4h"
+
+# ------------------------------------------------------------------
+# R15b GENOTYPING_PILEUPCALLER_SINGLE (single-stranded libraries)
+#      Mirrors upstream main.nf 2616-2625 with strandedness == "single":
+#      pileupCaller --<method> --singleStrandMode --sampleNames <csv>
+#      [-f <snp>] -e pileupcaller.single. The transition filter is
+#      suppressed unconditionally for single-stranded libraries
+#      (upstream transitions_mode = "" when strandedness == "single"),
+#      even when pileupcaller_transitions_mode requests one; invalid
+#      method/transition values still fail fast.
+# ------------------------------------------------------------------
+[[rules]]
+name = "genotyping_pileupcaller_single"
+description = "Pileup genotyping with samtools mpileup + pileupCaller --singleStrandMode (single-stranded libraries; off by default)"
+when = "config.run_genotyping && config.genotyping_tool == 'pileupcaller' && config.single_stranded"
+input = [
+    "results/reference_genome/fasta_index/reference.fa",
+    "results/reference_genome/fasta_index/reference.fa.fai",
+]
+expand_inputs = [
+    { pattern = "results/deduplication/{sample}/{sample}_rmdup.bam", variables = { sample = "config.samples_list" } }
+]
+output = [
+    "results/genotyping/pileupcaller.single.snp",
+    "results/genotyping/pileupcaller.single.geno",
+    "results/genotyping/pileupcaller.single.ind",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+if [ "{config.genotyping_source}" != "raw" ]; then
+  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
+  exit 1
+fi
+if [ -z "{config.pileupcaller_snpfile}" ] || [ -z "{config.pileupcaller_bedfile}" ]; then
+  echo "[oxo-flow-eager] error: please check your pileupCaller bed file and snp file parameters. You must supply a bed file and a snp file (run_genotyping with genotyping_tool=pileupcaller requires pileupcaller_bedfile=... and pileupcaller_snpfile=...)." >&2
+  exit 1
+fi
+case "{config.pileupcaller_method}" in
+  randomHaploid|randomDiploid|majorityCall) ;;
+  *) echo "[oxo-flow-eager] error: unsupported pileupcaller_method '{config.pileupcaller_method}' (supported: randomHaploid, randomDiploid, majorityCall)." >&2; exit 1 ;;
+esac
+# Validate the configured mode, then suppress it: upstream main.nf 2616
+# sets transitions_mode = "" when strandedness == "single".
+case "{config.pileupcaller_transitions_mode}" in
+  AllSites|SkipTransitions|TransitionsMissing) ;;
+  *) echo "[oxo-flow-eager] error: unsupported pileupcaller_transitions_mode '{config.pileupcaller_transitions_mode}' (supported: AllSites, SkipTransitions, TransitionsMissing)." >&2; exit 1 ;;
+esac
+TRANSITIONS=""
+BED_ARGS=()
+SNP_ARGS=()
+if [ -n "{config.pileupcaller_bedfile}" ]; then BED_ARGS=(-l "$(rootpath "{config.pileupcaller_bedfile}")"); fi
+if [ -n "{config.pileupcaller_snpfile}" ]; then SNP_ARGS=(-f "$(rootpath "{config.pileupcaller_snpfile}")"); fi
+# {input} contains BOTH the declared reference inputs and the expand_inputs
+# BAM list. Separate them explicitly: only *.bam positionals may reach
+# samtools mpileup; the reference is passed only via -f. Fail closed on any
+# unexpected/non-BAM or empty path instead of passing it as an alignment.
+BAMS=()
+for f in {input}; do
+  case "$f" in
+    *.bam)
+      if [ ! -s "$(rootpath "$f")" ]; then
+        echo "[oxo-flow-eager] error: missing/empty BAM input '$f' for pileupCaller." >&2
+        exit 1
+      fi
+      BAMS+=("$(rootpath "$f")")
+      ;;
+    results/reference_genome/fasta_index/reference.fa|results/reference_genome/fasta_index/reference.fa.fai)
+      ;;
+    *)
+      echo "[oxo-flow-eager] error: unexpected non-BAM input '$f' for pileupCaller (only BAMs plus canonical reference.fa/.fai are declared)." >&2
+      exit 1
+      ;;
+  esac
+done
+if [ "${#BAMS[@]}" -eq 0 ]; then
+  echo "[oxo-flow-eager] error: no BAM inputs resolved for pileupCaller." >&2
+  exit 1
+fi
+REF_FASTA="$ROOT/results/reference_genome/fasta_index/reference.fa"
+if [ ! -s "$REF_FASTA" ]; then
+  echo "[oxo-flow-eager] error: canonical reference FASTA missing: $REF_FASTA" >&2
+  exit 1
+fi
+for b in "${BAMS[@]}"; do
+  if ! samtools quickcheck -v "$b"; then
+    echo "[oxo-flow-eager] error: invalid BAM input '$b' for pileupCaller (samtools quickcheck failed)." >&2
+    exit 1
+  fi
+done
+mkdir -p results/genotyping
+cd results/genotyping
+rm -f pileupcaller.double.snp pileupcaller.double.geno pileupcaller.double.ind pileupcaller.single.snp pileupcaller.single.geno pileupcaller.single.ind
+# shellcheck disable=SC2086
+samtools mpileup -B --ignore-RG -q {config.pileupcaller_min_map_quality} -Q {config.pileupcaller_min_base_quality} ${BED_ARGS[@]+"${BED_ARGS[@]}"} -f "$REF_FASTA" "${BAMS[@]}" | pileupCaller --{config.pileupcaller_method} --singleStrandMode --sampleNames {config.samples_list} ${SNP_ARGS[@]+"${SNP_ARGS[@]}"} -e pileupcaller.single
 '''
 tags = ["genotyping"]
 
@@ -1627,11 +1746,15 @@ time_limit = "4h"
 #      Verbatim: eigenstrat_snp_coverage -i pileupcaller.double >
 #      double_eigenstrat_coverage.txt; parse_snp_cov.py (bundled
 #      upstream script) writes double_eigenstrat_coverage_mqc.json.
+#      single_stranded=true selects the exclusive twin consuming
+#      pileupcaller.single and writing single_eigenstrat_coverage*.
+#      Both twins clear stale double/single coverage files on entry and
+#      failure so switching strandedness cannot leave old reports.
 # ------------------------------------------------------------------
 [[rules]]
 name = "eigenstrat_snp_coverage"
-description = "SNP coverage summary with eigenstrat_snp_coverage + parse_snp_cov.py (off by default, same as upstream)"
-when = "config.run_genotyping && config.genotyping_tool == 'pileupcaller'"
+description = "SNP coverage summary with eigenstrat_snp_coverage + parse_snp_cov.py (double-stranded libraries; off by default, same as upstream)"
+when = "config.run_genotyping && config.genotyping_tool == 'pileupcaller' && !config.single_stranded"
 input = [
     "results/genotyping/pileupcaller.double.snp",
     "results/genotyping/pileupcaller.double.geno",
@@ -1651,8 +1774,67 @@ rootpath() {
   esac
 }
 cd results/genotyping
+rm -f double_eigenstrat_coverage.txt double_eigenstrat_coverage_mqc.json single_eigenstrat_coverage.txt single_eigenstrat_coverage_mqc.json
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f double_eigenstrat_coverage.txt double_eigenstrat_coverage_mqc.json single_eigenstrat_coverage.txt single_eigenstrat_coverage_mqc.json
+  fi
+}
+trap cleanup EXIT
 eigenstrat_snp_coverage -i pileupcaller.double >double_eigenstrat_coverage.txt
+test -s double_eigenstrat_coverage.txt
 python3 "$ROOT/scripts/parse_snp_cov.py" double_eigenstrat_coverage.txt
+test -s double_eigenstrat_coverage_mqc.json
+'''
+tags = ["genotyping"]
+
+[rules.resources]
+threads = 1
+memory = "7G"
+time_limit = "24h"
+
+# ------------------------------------------------------------------
+# R16b EIGENSTRAT_SNP_COVERAGE_SINGLE (single-stranded twin)
+#      eigenstrat_snp_coverage -i pileupcaller.single >
+#      single_eigenstrat_coverage.txt; parse_snp_cov.py writes
+#      single_eigenstrat_coverage_mqc.json (upstream main.nf 2629-2653).
+# ------------------------------------------------------------------
+[[rules]]
+name = "eigenstrat_snp_coverage_single"
+description = "SNP coverage summary with eigenstrat_snp_coverage + parse_snp_cov.py (single-stranded libraries; off by default)"
+when = "config.run_genotyping && config.genotyping_tool == 'pileupcaller' && config.single_stranded"
+input = [
+    "results/genotyping/pileupcaller.single.snp",
+    "results/genotyping/pileupcaller.single.geno",
+    "results/genotyping/pileupcaller.single.ind",
+]
+output = [
+    "results/genotyping/single_eigenstrat_coverage.txt",
+    "results/genotyping/single_eigenstrat_coverage_mqc.json",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+cd results/genotyping
+rm -f double_eigenstrat_coverage.txt double_eigenstrat_coverage_mqc.json single_eigenstrat_coverage.txt single_eigenstrat_coverage_mqc.json
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f double_eigenstrat_coverage.txt double_eigenstrat_coverage_mqc.json single_eigenstrat_coverage.txt single_eigenstrat_coverage_mqc.json
+  fi
+}
+trap cleanup EXIT
+eigenstrat_snp_coverage -i pileupcaller.single >single_eigenstrat_coverage.txt
+test -s single_eigenstrat_coverage.txt
+python3 "$ROOT/scripts/parse_snp_cov.py" single_eigenstrat_coverage.txt
+test -s single_eigenstrat_coverage_mqc.json
 '''
 tags = ["genotyping"]
 
@@ -1663,11 +1845,16 @@ time_limit = "24h"
 
 # ------------------------------------------------------------------
 # R17  MULTIQC  (sc_medium: 1 cpu / 8G / 4h)
-#      Staging mirrors the upstream multiqc process inputs: each
-#      module's files are copied into results/multiqc/<module>/
-#      subdirs (guarded — a skipped module is simply absent), the
-#      eager logo is staged, then:
+#      Staging mirrors the upstream multiqc process inputs (main.nf
+#      3262-3285): every module's files are copied into
+#      results/multiqc/<module>/ subdirs, the eager logo is staged, then:
 #        multiqc -f --config assets/multiqc_config.yaml .
+#      Staging is fail-closed: a module whose producing branch is active
+#      in this configuration must yield its declared inputs (per sample
+#      where applicable) or the rule exits 1 with the missing path. A
+#      module whose branch is inactive/skipped is simply absent. The
+#      only optional upstream input kept optional is hops/*_Wevid.json
+#      (upstream declares results/*_Wevid.json optional true).
 #      The upstream --title/--filename run-name flags are nf-core
 #      boilerplate and are dropped (see fidelity table).
 # ------------------------------------------------------------------
@@ -1694,6 +1881,7 @@ depends_on = [
     "mapping_reads_prear",
     "mapping_reads_postar_noar",
     "samtools_flagstat",
+    "samtools_flagstat_after_filter",
     "markduplicates",
     "markduplicates_filtered",
     "dedup",
@@ -1704,13 +1892,23 @@ depends_on = [
     "preseq_filtered",
     "preseq_dedup",
     "damageprofiler",
+    "mapdamage_calculation",
     "qualimap",
     "genotyping_pileupcaller",
+    "genotyping_pileupcaller_single",
     "eigenstrat_snp_coverage",
+    "eigenstrat_snp_coverage_single",
     "metagenomic_complexity_filter",
     "kraken",
     "malt",
     "maltextract",
+    "sexdeterrmine",
+    "mtnucratio",
+    "endor_spy",
+    "nuclear_contamination",
+    "print_nuclear_contamination",
+    "multivcfanalyzer",
+    "bcftools_stats",
 ]
 input = []
 output = [
@@ -1721,71 +1919,160 @@ output = [
 shell = '''
 set -euo pipefail
 ROOT=$PWD
-rootpath() {
-  case "$1" in
-    /*) printf '%s' "$1" ;;
-    *) printf '%s/%s' "$ROOT" "$1" ;;
-  esac
+SAMPLES=$(printf '%s' "{config.samples_list}" | tr ',' ' ')
+LANE="{config.lane}"
+fail() {
+  echo "[oxo-flow-eager] error: MultiQC staging: $*" >&2
+  exit 1
 }
+stage_file() {
+  d=$1
+  f=$2
+  [ -s "$f" ] || fail "expected active-module input missing/empty: $f"
+  mkdir -p "$d"
+  cp -f "$f" "$d/" || fail "failed to copy $f -> $d/"
+}
+stage_dir() {
+  d=$1
+  s=$2
+  req=$3
+  [ -d "$s" ] || fail "expected active-module directory missing: $s"
+  [ -s "$s/$req" ] || fail "expected active-module input missing/empty: $s/$req"
+  mkdir -p "$d"
+  cp -R "$s" "$d/" || fail "failed to copy directory $s -> $d/"
+}
+stage_optional_files() {
+  d=$1
+  shift
+  mkdir -p "$d"
+  for f in "$@"; do
+    [ -e "$f" ] || continue
+    cp -f "$f" "$d/" || fail "failed to copy $f -> $d/"
+  done
+}
+rm -rf results/multiqc
 mkdir -p results/multiqc
 cd results/multiqc
-# fastqc (raw, pre-trimming)
-mkdir -p fastqc_raw
-cp -f "$ROOT"/results/fastqc/input_fastq/zips/*_raw_fastqc.zip fastqc_raw/ 2>/dev/null || true
-# fastqc (post-trimming)
-mkdir -p fastqc
-cp -f "$ROOT"/results/fastqc/after_clipping/zips/*.combined*_fastqc.zip fastqc/ 2>/dev/null || true
-# adapter removal
-mkdir -p adapter_removal
-cp -f "$ROOT"/results/adapterremoval/output/*.settings adapter_removal/ 2>/dev/null || true
-# flagstat
-mkdir -p flagstat
-cp -f "$ROOT"/results/samtools/stats/*_flagstat.stats flagstat/ 2>/dev/null || true
-# preseq
-mkdir -p preseq
-cp -f "$ROOT"/results/preseq/*.preseq preseq/ 2>/dev/null || true
-# damageprofiler (per-sample dirs, as upstream publishes them)
-for d in "$ROOT"/results/damageprofiler/*/; do
-  [ -d "$d" ] || continue
-  mkdir -p "damageprofiler/$(basename "$d")"
-  cp -f "$d"dmgprof.json "damageprofiler/$(basename "$d")/" 2>/dev/null || true
+# ---- default-chain modules ----
+if [ "{config.skip_fastqc}" != "true" ] && { [ "{config.bam_input}" != "true" ] || [ "{config.run_convertinputbam}" = "true" ]; }; then
+  for s in $SAMPLES; do
+    stage_file fastqc_raw "$ROOT/results/fastqc/input_fastq/zips/${s}_R1_raw_fastqc.zip"
+    stage_file fastqc_raw "$ROOT/results/fastqc/input_fastq/zips/${s}_R2_raw_fastqc.zip"
+  done
+fi
+if [ "{config.skip_adapterremoval}" != "true" ] && [ "{config.skip_fastqc}" != "true" ] && { [ "{config.bam_input}" != "true" ] || [ "{config.run_convertinputbam}" = "true" ]; }; then
+  for s in $SAMPLES; do
+    stage_file fastqc "$ROOT/results/fastqc/after_clipping/zips/${s}_R1_L${LANE}.pe.combined_fastqc.zip"
+  done
+fi
+if [ "{config.skip_adapterremoval}" != "true" ] && { [ "{config.bam_input}" != "true" ] || [ "{config.run_convertinputbam}" = "true" ]; }; then
+  for s in $SAMPLES; do
+    stage_file adapter_removal "$ROOT/results/adapterremoval/output/${s}_R1_L${LANE}.pe.settings"
+  done
+fi
+if [ "{config.mapper}" = "bowtie2" ] && { [ "{config.bam_input}" != "true" ] || [ "{config.run_convertinputbam}" = "true" ]; }; then
+  for s in $SAMPLES; do
+    stage_file mapping/bt2 "$ROOT/results/mapping/bt2/${s}_bt2.log"
+  done
+fi
+for s in $SAMPLES; do
+  stage_file flagstat "$ROOT/results/samtools/stats/${s}_flagstat.stats"
 done
-# qualimap
-for d in "$ROOT"/results/qualimap/*/; do
-  [ -d "$d" ] || continue
-  cp -rf "$d" qualimap/ 2>/dev/null || true
-done
-# markduplicates (picard module)
-mkdir -p markdup
-for s in $(echo {config.samples_list} | tr ',' ' '); do
-  cp -f "$ROOT/results/deduplication/$s/${s}_rmdup.metrics" markdup/ 2>/dev/null || true
-done
-# dedup (alternative dedupper)
-mkdir -p dedup
-for s in $(echo {config.samples_list} | tr ',' ' '); do
-  cp -f "$ROOT/results/deduplication/$s/${s}.dedup.json" dedup/ 2>/dev/null || true
-done
-# fastp (poly-G filter)
-mkdir -p fastp
-cp -f "$ROOT"/results/FastP/*_polyg_fastp.json fastp/ 2>/dev/null || true
-# genotyping (eigenstrat coverage)
-mkdir -p genotyping
-cp -f "$ROOT"/results/genotyping/*_mqc.json genotyping/ 2>/dev/null || true
-# metagenomic complexity filter (bbduk stats; upstream stages these
-# under fastp_lowcomplexityfilter/)
-mkdir -p fastp_lowcomplexityfilter
-cp -f "$ROOT"/results/metagenomic_complexity_filter/*_bbduk.stats fastp_lowcomplexityfilter/ 2>/dev/null || true
-# malt (malt.log; MALT module)
-mkdir -p malt
-cp -f "$ROOT"/results/metagenomic_classification/malt/malt.log malt/ 2>/dev/null || true
-# kraken (kraken2_report files; Kraken module)
-mkdir -p kraken
-cp -f "$ROOT"/results/metagenomic_classification/kraken/*.kraken2_report kraken/ 2>/dev/null || true
-# hops (maltextract Wevid json; HOPs module)
-mkdir -p hops
-cp -f "$ROOT"/results/maltextract/results/*_Wevid.json hops/ 2>/dev/null || true
-# eager logo (custom_logo in multiqc_config.yaml)
-cp -f "$ROOT/assets/nf-core_eager_logo_outline_drop.png" . 2>/dev/null || true
+if [ "{config.run_bam_filtering}" = "true" ]; then
+  for s in $SAMPLES; do
+    stage_file flagstat_filtered "$ROOT/results/samtools/filtered_stats/${s}_postfilterflagstat.stats"
+  done
+fi
+if [ "{config.skip_preseq}" != "true" ]; then
+  for s in $SAMPLES; do
+    stage_file preseq "$ROOT/results/preseq/${s}_PE.mapped.preseq"
+  done
+fi
+if [ "{config.skip_damage_calculation}" != "true" ] && [ "{config.damage_calculation_tool}" = "damageprofiler" ]; then
+  for s in $SAMPLES; do
+    stage_dir damageprofiler "$ROOT/results/damageprofiler/${s}_rmdup" dmgprof.json
+  done
+fi
+if [ "{config.skip_damage_calculation}" != "true" ] && [ "{config.damage_calculation_tool}" = "mapdamage" ]; then
+  for s in $SAMPLES; do
+    stage_dir mapdamage "$ROOT/results/mapdamage/results_${s}_rmdup" Fragmisincorporation_plot.pdf
+  done
+fi
+if [ "{config.skip_qualimap}" != "true" ]; then
+  for s in $SAMPLES; do
+    stage_dir qualimap "$ROOT/results/qualimap/${s}_rmdup_bamqc" qualimapReport.html
+  done
+fi
+if [ "{config.skip_deduplication}" != "true" ] && [ "{config.dedupper}" = "markduplicates" ]; then
+  for s in $SAMPLES; do
+    stage_file markdup "$ROOT/results/deduplication/${s}/${s}_rmdup.metrics"
+  done
+fi
+if [ "{config.skip_deduplication}" != "true" ] && [ "{config.dedupper}" = "dedup" ]; then
+  for s in $SAMPLES; do
+    stage_file dedup "$ROOT/results/deduplication/${s}/${s}.dedup.json"
+  done
+fi
+if [ "{config.complexity_filter_poly_g}" = "true" ] && [ "{config.colour_chemistry}" = "2" ] && { [ "{config.bam_input}" != "true" ] || [ "{config.run_convertinputbam}" = "true" ]; }; then
+  for s in $SAMPLES; do
+    stage_file fastp "$ROOT/results/FastP/${s}_L${LANE}_polyg_fastp.json"
+  done
+fi
+# ---- genotyping (eigenstrat coverage; double/single suffix) ----
+if [ "{config.run_genotyping}" = "true" ] && [ "{config.genotyping_tool}" = "pileupcaller" ]; then
+  COV_JSON="double_eigenstrat_coverage_mqc.json"
+  if [ "{config.single_stranded}" = "true" ]; then
+    COV_JSON="single_eigenstrat_coverage_mqc.json"
+  fi
+  stage_file genotyping "$ROOT/results/genotyping/$COV_JSON"
+fi
+# ---- gated branch modules (mirror upstream multiqc inputs) ----
+if [ "{config.run_sexdeterrmine}" = "true" ]; then
+  stage_file sexdeterrmine "$ROOT/results/sex_determination/sexdeterrmine.json"
+fi
+if [ "{config.run_mtnucratio}" = "true" ]; then
+  # Upstream multiqc input directory is spelled mutnucratio (main.nf 3276).
+  for s in $SAMPLES; do
+    stage_file mutnucratio "$ROOT/results/mtnucratio/${s}_rmdup.bam.mtnucratiomtnuc.json"
+  done
+fi
+if [ "{config.run_endor_spy}" = "true" ]; then
+  for s in $SAMPLES; do
+    stage_file endorspy "$ROOT/results/endorspy/${s}_endogenous_dna_mqc.json"
+  done
+fi
+if [ "{config.run_nuclear_contamination}" = "true" ]; then
+  stage_file nuclear_contamination "$ROOT/results/nuclear_contamination/nuclear_contamination_mqc.json"
+fi
+if [ "{config.run_genotyping}" = "true" ] && [ "{config.genotyping_tool}" = "ug" ] && [ "{config.run_multivcfanalyzer}" = "true" ] && [ "{config.gatk_ploidy}" = "2" ]; then
+  stage_file multivcfanalyzer "$ROOT/results/multivcfanalyzer/MultiVCFAnalyzer.json"
+fi
+if [ "{config.run_bcftools_stats}" = "true" ] && [ "{config.run_genotyping}" = "true" ] && { [ "{config.genotyping_tool}" = "ug" ] || [ "{config.genotyping_tool}" = "hc" ] || [ "{config.genotyping_tool}" = "freebayes" ]; }; then
+  for s in $SAMPLES; do
+    stage_file bcftools_stats "$ROOT/results/bcftools/stats/${s}.vcf.stats"
+  done
+fi
+if [ "{config.metagenomic_complexity_filter}" = "true" ] && [ "{config.run_bam_filtering}" = "true" ] && [ "{config.bam_unmapped_type}" = "fastq" ]; then
+  for s in $SAMPLES; do
+    stage_file fastp_lowcomplexityfilter "$ROOT/results/metagenomic_complexity_filter/${s}.unmapped.fastq.gz_bbduk.stats"
+  done
+fi
+if [ "{config.run_metagenomic_screening}" = "true" ] && [ "{config.run_bam_filtering}" = "true" ] && [ "{config.bam_unmapped_type}" = "fastq" ] && [ "{config.metagenomic_tool}" = "malt" ]; then
+  stage_file malt "$ROOT/results/metagenomic_classification/malt/malt.log"
+fi
+if [ "{config.run_metagenomic_screening}" = "true" ] && [ "{config.run_bam_filtering}" = "true" ] && [ "{config.bam_unmapped_type}" = "fastq" ] && [ "{config.metagenomic_tool}" = "kraken" ]; then
+  for s in $SAMPLES; do
+    stage_file kraken "$ROOT/results/metagenomic_classification/kraken/${s}.unmapped.fastq.kraken2_report"
+  done
+fi
+if [ "{config.run_maltextract}" = "true" ] && [ "{config.metagenomic_tool}" = "malt" ]; then
+  # Upstream declares results/*_Wevid.json optional true (main.nf 3042).
+  stage_optional_files hops "$ROOT"/results/maltextract/results/*_Wevid.json
+fi
+# ---- config/logo + MultiQC run ----
+[ -s "$ROOT/assets/nf-core_eager_logo_outline_drop.png" ] || fail "eager logo asset missing: assets/nf-core_eager_logo_outline_drop.png"
+cp -f "$ROOT/assets/nf-core_eager_logo_outline_drop.png" . || fail "failed to copy eager logo"
+[ -s "$ROOT/assets/multiqc_config.yaml" ] || fail "MultiQC config asset missing: assets/multiqc_config.yaml"
 multiqc -f --config "$ROOT/assets/multiqc_config.yaml" .
 '''
 tags = ["report"]
