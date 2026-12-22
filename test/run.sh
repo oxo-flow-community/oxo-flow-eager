@@ -9,7 +9,18 @@ OXO=${OXO:-oxo-flow}
 # rule when its complete output set already exists on disk. results/ is
 # gitignored, so leftovers from a previous live run silently flip those
 # assertions on re-runs (CI-fresh clones are unaffected) — start every suite
-# from a clean slate.
+# from a clean slate, preserving any pre-existing user outputs first.
+source test/lib_preserve.sh
+cleanup_on_exit() {
+    local rc=$?
+    rm -f .indexinputbam-test-tmp.oxoflow .tmp.oxoflow 2>/dev/null || true
+    restore_outputs || true
+    exit "$rc"
+}
+trap cleanup_on_exit EXIT
+preserve_outputs results .oxo-flow logs
+echo "==> Output preservation safety checks"
+bash test/preserve_outputs_test.sh
 rm -rf results .oxo-flow logs
 
 echo "==> env spec name guard (oxo-flow derives the conda env name from name:)"
@@ -48,7 +59,6 @@ sed -e 's/^bam_input = false$/bam_input = true/' \
     main.oxoflow > .indexinputbam-test-tmp.oxoflow
 grep -q '^bam_input = true$' .indexinputbam-test-tmp.oxoflow
 grep -q '^input_bam = "test/fixtures/bam/S1.bam"$' .indexinputbam-test-tmp.oxoflow
-trap 'rm -f .indexinputbam-test-tmp.oxoflow' EXIT
 "$OXO" dry-run .indexinputbam-test-tmp.oxoflow --samples first:1 > /tmp/oxo-dryrun-indexinputbam-$$.txt 2>&1
 grep -qE "^  [0-9]+\. indexinputbam[^ ]*  \[run" /tmp/oxo-dryrun-indexinputbam-$$.txt \
   || { echo "indexinputbam not scheduled in bam-input mode"; exit 1; }
@@ -67,7 +77,6 @@ if grep -qE "^  [0-9]+\. convert_bam[^ ]*  \[run" /tmp/oxo-dryrun-indexinputbam-
   exit 1
 fi
 rm -f .indexinputbam-test-tmp.oxoflow
-trap - EXIT
 
 echo "==> dry-run with bam_input=true + run_convertinputbam=true (BAM-to-FASTQ entry point)"
 sed -e 's/^bam_input = false$/bam_input = true/' \

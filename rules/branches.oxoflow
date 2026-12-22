@@ -36,7 +36,7 @@ name = "branches"
 #   the nfcore/eager:2.5.3 container carries both.
 #
 # lanemerge / lanemerge_hostremoval_fastq are ported in main.oxoflow as
-# the gated raw-level lane merge (run_lanemerge, input_groups #231):
+# the gated raw-level lane merge (run_lanemerge, input_groups):
 # the merged pair is staged into the canonical read-input pair
 # (results/read_input/) and feeds adapter_removal, fastp, mapping and
 # this file's hostremoval_input_fastq (no existence-check switches).

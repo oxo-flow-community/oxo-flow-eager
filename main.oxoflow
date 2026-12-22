@@ -8,7 +8,7 @@
 # Ported default-parameters main path (directory input, paired-end):
 #   makeFastaIndex -> makeSeqDict -> makeBWAIndex -> FASTQC ->
 #   [LANEMERGE, off by default (run_lanemerge; raw-level per-lane
-#   merge via input_groups, Traitome/oxo-flow#231)] ->
+#   merge via input_groups)] ->
 #   [fastp poly-G filter, off by default] -> AdapterRemoval ->
 #   FASTQC_AFTER_CLIPPING -> BWA aln -> SAMTOOLS_FLAGSTAT ->
 #   MarkDuplicates (default dedupper) / [DeDup] -> PRESEQ ->
@@ -47,7 +47,7 @@ lane = 0
 #     gate). When on, per-lane pairs named {sample}_L{lane}_R{1,2}.fastq.gz
 #     are merged into one pair per sample (results/lanemerging/) that feeds
 #     AdapterRemoval (and hostremoval_input_fastq); requires oxo-flow with
-#     input_groups support (>= 0.16.0, Traitome/oxo-flow#231). ---
+#     input_groups support (>= 0.16.0). ---
 run_lanemerge = false
 udg_type = "none"
 colour_chemistry = 4
@@ -669,10 +669,10 @@ if [ "{config.single_end}" = "true" ]; then
   echo "[oxo-flow-eager] error: single_end=true is not supported (this port is paired-end only; set single_end=false)." >&2
   exit 1
 fi
-# Fail fast on engines without input_groups support (Traitome/oxo-flow#231):
+# Fail fast on engines without input_groups support:
 # {input} renders empty there and a bare cat would silently create an
 # empty merged file.
-[ -n "{input}" ] || { echo "[oxo-flow-eager] error: lanemerge's input_groups resolved to no files ({input}) — run_lanemerge needs oxo-flow >= 0.16.0 with input_groups support (Traitome/oxo-flow#231) and lane-tagged inputs {sample}_L{lane}_R1.fastq.gz." >&2; exit 1; }
+[ -n "{input}" ] || { echo "[oxo-flow-eager] error: lanemerge's input_groups resolved to no files ({input}) — run_lanemerge needs oxo-flow >= 0.16.0 with input_groups support and lane-tagged inputs {sample}_L{lane}_R1.fastq.gz." >&2; exit 1; }
 mkdir -p results/lanemerging
 rm -f results/lanemerging/{sample}_R1_lanemerged.fq.gz
 cat {input} > {output}
@@ -698,7 +698,7 @@ if [ "{config.single_end}" = "true" ]; then
   echo "[oxo-flow-eager] error: single_end=true is not supported (this port is paired-end only; set single_end=false)." >&2
   exit 1
 fi
-[ -n "{input}" ] || { echo "[oxo-flow-eager] error: lanemerge_r2's input_groups resolved to no files ({input}) — run_lanemerge needs oxo-flow >= 0.16.0 with input_groups support (Traitome/oxo-flow#231) and lane-tagged inputs {sample}_L{lane}_R2.fastq.gz." >&2; exit 1; }
+[ -n "{input}" ] || { echo "[oxo-flow-eager] error: lanemerge_r2's input_groups resolved to no files ({input}) — run_lanemerge needs oxo-flow >= 0.16.0 with input_groups support and lane-tagged inputs {sample}_L{lane}_R2.fastq.gz." >&2; exit 1; }
 mkdir -p results/lanemerging
 rm -f results/lanemerging/{sample}_R2_lanemerged.fq.gz
 cat {input} > {output}
