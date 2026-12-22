@@ -13,8 +13,15 @@ OXO=${OXO:-oxo-flow}
 source test/lib_preserve.sh
 cleanup_on_exit() {
     local rc=$?
+    local restore_rc=0
     rm -f .indexinputbam-test-tmp.oxoflow .tmp.oxoflow 2>/dev/null || true
-    restore_outputs || true
+    restore_outputs || restore_rc=$?
+    if [ "$restore_rc" -ne 0 ]; then
+        echo "ERROR: test/run.sh cleanup could not restore all pre-existing outputs (restore rc=$restore_rc); backup retained" >&2
+        if [ "$rc" -eq 0 ]; then
+            rc=$restore_rc
+        fi
+    fi
     exit "$rc"
 }
 trap cleanup_on_exit EXIT
