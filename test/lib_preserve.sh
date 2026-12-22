@@ -97,8 +97,12 @@ preserve_outputs() {
             :
         elif cp -a -- "$p" "$dest" 2>/dev/null; then
             if ! rm -rf -- "$p"; then
-                echo "ERROR: backed up existing '$p' but could not remove it before test cleanup; original left intact" >&2
-                rm -rf -- "$dest" 2>/dev/null || true
+                # Never delete the backup copy here: rm may have partially
+                # deleted the original before failing, so the backup is the
+                # only complete copy. Record the path so restore_outputs can
+                # recover it (and fail closed if restoration also fails).
+                OXO_PRESERVE_PATHS+=("$rel")
+                echo "ERROR: backed up existing '$p' to '$dest' but could not remove the original; the original may be partially modified. The complete backup is retained at: $OXO_PRESERVE_BACKUP" >&2
                 return 1
             fi
         else
@@ -153,7 +157,14 @@ restore_outputs() {
             rc=1
             continue
         fi
-        if ! stage_parent=$(mktemp -d "$parent/.oxo-restore.XXXXXX" 2>/dev/null); then
+        # Prefix the template with ./ so a parent component such as "-dir"
+        # is never parsed by mktemp as an option (BSD mktemp).
+        local stage_template
+        case "$parent" in
+            .) stage_template="./.oxo-restore.XXXXXX" ;;
+            *) stage_template="./$parent/.oxo-restore.XXXXXX" ;;
+        esac
+        if ! stage_parent=$(mktemp -d "$stage_template" 2>/dev/null); then
             echo "ERROR: could not create a restore staging directory under '$parent' for '$target'; backup kept" >&2
             rc=1
             continue
@@ -207,9 +218,16 @@ restore_outputs() {
         echo "ERROR: restore_outputs failed; original outputs are preserved at: $OXO_PRESERVE_BACKUP" >&2
         return 1
     fi
-    if ! rm -rf -- "$OXO_PRESERVE_BACKUP"; then
-        echo "ERROR: outputs restored but could not remove backup directory; backup retained at: $OXO_PRESERVE_BACKUP" >&2
-        return 1
+    if ! rm -rf -- "$OXO_PRESERVE_BACKUP" 2>/dev/null; then
+        # Restored outputs keep the user's original modes (cp -a), so a
+        # read-only directory inside the backup copy can block removing the
+        # backup after every output was restored. Relax only backup-copy
+        # permissions and retry once before treating cleanup as a failure.
+        chmod -R u+rwX -- "$OXO_PRESERVE_BACKUP" 2>/dev/null || true
+        if ! rm -rf -- "$OXO_PRESERVE_BACKUP" 2>/dev/null; then
+            echo "ERROR: outputs restored but could not remove backup directory; backup retained at: $OXO_PRESERVE_BACKUP" >&2
+            return 1
+        fi
     fi
     OXO_PRESERVE_BACKUP=""
     OXO_PRESERVE_PATHS=()
