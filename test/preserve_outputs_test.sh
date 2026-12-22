@@ -40,6 +40,21 @@ fi
 grep -qE 'restore_rc|restore_status' "$RUN" \
     || fail "test/run.sh does not capture restore_outputs failure status"
 
+# 1b. Static wiring: dry-run plan captures live in a private mktemp -d
+#     scratch directory under TMPDIR, never in fixed /tmp/oxo-dryrun-*
+#     files (they collide under parallel suites or recycled PIDs and
+#     litter /tmp on abnormal exit), and the EXIT cleanup removes the
+#     scratch directory.
+if grep -vE '^[[:space:]]*#' "$RUN" | grep -qE '/tmp/oxo-dryrun-'; then
+    fail "test/run.sh still writes fixed /tmp/oxo-dryrun-* files (use a mktemp -d scratch directory under TMPDIR)"
+fi
+grep -qE 'DRYRUN_DIR=\$\(mktemp -d "\$\{TMPDIR:-/tmp\}/oxo-eager-dryrun\.XXXXXX"\)' "$RUN" \
+    || fail "test/run.sh does not create a private mktemp -d scratch directory under TMPDIR"
+grep -qE 'rm -rf -- "\$DRYRUN_DIR"' "$RUN" \
+    || fail "cleanup_on_exit does not remove the dry-run scratch directory"
+grep -qE '^DRYRUN_DIR=""' "$RUN" \
+    || fail "DRYRUN_DIR must start empty so the EXIT cleanup is safe before it is created"
+
 # 2. Unit: preserve moves all four dirs out; restore brings originals back,
 #    removes test-generated files, and leaves no backup/staging directory.
 mkdir -p "$SANDBOX/repo/results/sub" "$SANDBOX/repo/.oxo-flow" "$SANDBOX/repo/logs" "$SANDBOX/repo/refs"
