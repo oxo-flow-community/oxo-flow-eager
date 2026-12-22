@@ -205,6 +205,121 @@ def has_call(calls, tool, *needles):
 # Static checks (no engine needed)
 # ---------------------------------------------------------------------------
 
+def readme_default_value(cell):
+    if cell == "(empty)":
+        return ""
+    if cell == "true":
+        return True
+    if cell == "false":
+        return False
+    try:
+        return ast.literal_eval(cell)
+    except (ValueError, SyntaxError):
+        return cell
+
+
+def readme_doc_checks(text, main, config, keys, allowed_unwired):
+    print("== README config/documentation accuracy guards ==")
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    conf_sec = readme.split("## Configuration", 1)[1].split("## Fidelity", 1)[0]
+    rows = {}
+    for line in conf_sec.splitlines():
+        m = re.match(r"^\| `([^`]+)` \| (.*?) \| (.*) \|\s*$", line)
+        if not m:
+            continue
+        key, default, notes = m.group(1), m.group(2).strip(), m.group(3).strip()
+        ok(key not in rows, f"duplicate README config row for {key}")
+        rows[key] = (default, notes)
+    main_keys = set(keys)
+    ok(len(keys) == 172, f"expected 172 [config] keys, parsed {len(keys)}")
+    ok(len(rows) == 172, f"expected 172 README config rows, parsed {len(rows)}")
+    ok(set(rows) == main_keys,
+       f"README config table keys differ from main.oxoflow: "
+       f"missing={sorted(main_keys - set(rows))}, extra={sorted(set(rows) - main_keys)}")
+    for k in sorted(main_keys & set(rows)):
+        default, notes = rows[k]
+        ok(readme_default_value(default) == config[k],
+           f"README default for {k} is {default!r}, main.oxoflow has {config[k]!r}")
+        ok("..." not in notes,
+           f"README row {k} contains ellipsis instead of explicit allowed values/notes")
+    # No-op documentation must match the actually unwired config keys.
+    noop_rows = {k for k, (_, notes) in rows.items() if "no-op" in notes.lower()}
+    ok(noop_rows == allowed_unwired,
+       f"README no-op rows {sorted(noop_rows)} must match unwired config keys {sorted(allowed_unwired)}")
+    ok(all("no-op" in rows[k][1].lower() for k in allowed_unwired if k in rows),
+       "every unwired config key must be documented as a no-op in the README table")
+    main_lines = main.splitlines()
+    outdir_comments = []
+    for i, line in enumerate(main_lines):
+        if re.match(r"^out_dir\s*=", line):
+            outdir_comments = main_lines[max(0, i - 4):i + 1]
+            break
+    ok(any("no-op" in line for line in outdir_comments)
+       and any("results/" in line for line in outdir_comments),
+       "main.oxoflow out_dir config comment must document no-op and results/ behavior")
+    # Outputs section must not claim out_dir is the output root.
+    outputs_sec = readme.split("## Outputs and QC", 1)[1].split("## Configuration", 1)[0]
+    outputs_lead = outputs_sec.strip().split("\n\n", 1)[0]
+    ok("under `out_dir`" not in readme,
+       "README must not claim deliverables are under out_dir")
+    ok("under `results/`" in outputs_lead and "out_dir" in outputs_lead
+       and "no-op" in outputs_lead,
+       "README Outputs lead must document deliverables under results/ and out_dir as a no-op")
+    dev_sec = readme.split("Documented limitations and deviations:", 1)[1].split("## Test", 1)[0]
+    ok("out_dir" in dev_sec and "no-op" in dev_sec and "relocate" in dev_sec,
+       "README deviations must document out_dir as a non-relocating no-op")
+    # udg_type: valid upstream enum only, no invalid 'minus'.
+    udg_notes = rows.get("udg_type", ("", ""))[1]
+    ok("minus" not in udg_notes.lower().replace("--udgminus", ""),
+       "README udg_type row must not document invalid value 'minus'")
+    ok("--UDGminus" in udg_notes,
+       "README udg_type row should note none maps to PMDTools --UDGminus")
+    # bwaalnk vs bwaalnl semantics.
+    bwa_k = rows.get("bwaalnk", ("", ""))[1].lower()
+    bwa_l = rows.get("bwaalnl", ("", ""))[1].lower()
+    ok("maximum edit distance" in bwa_k or "max edit distance" in bwa_k,
+       "README bwaalnk must describe -k as max edit distance in a seed")
+    ok("seed length" not in bwa_k,
+       "README bwaalnk must not describe -k as seed length")
+    ok("seed length" in bwa_l,
+       "README bwaalnl must describe -l as seed length")
+    # single_stranded _singlestrand is scratch naming only, not a declared output suffix.
+    ss_notes = rows.get("single_stranded", ("", ""))[1]
+    ok("scratch" in ss_notes and "SexDet.txt" in ss_notes
+       and "not a declared BAM output" in ss_notes,
+       "README single_stranded must scope _singlestrand to sexdeterrmine scratch/SexDet.txt naming")
+    out_blocks = re.findall(r"^output\s*=\s*\[(.*?)\]", text, re.S | re.M)
+    ok(not any("singlestrand" in b for b in out_blocks),
+       "no rule may declare a _singlestrand BAM output suffix")
+    # Enum-like rows must be complete and explicit (no ellipsis/vague placeholders).
+    documented_enums = {
+        "udg_type": ("none", "half", "full"),
+        "bt2_sensitivity": ("no-preset", "very-fast", "fast", "sensitive", "very-sensitive"),
+        "genotyping_source": ("raw", "pmd", "trimmed", "rescaled"),
+        "gatk_ug_genotype_model": ("SNP", "INDEL", "BOTH", "GENERALPLOIDYSNP", "GENERALPLOIDYINDEL"),
+        "gatk_ug_out_mode": ("EMIT_VARIANTS_ONLY", "EMIT_ALL_SITES", "EMIT_ALL_CONFIDENT_SITES"),
+        "gatk_hc_out_mode": ("EMIT_VARIANTS_ONLY", "EMIT_ALL_ACTIVE_SITES", "EMIT_ALL_CONFIDENT_SITES"),
+        "gatk_hc_emitrefconf": ("GVCF", "NONE", "BP_RESOLUTION"),
+        "angsd_glmodel": ("samtools", "gatk", "soapsnp", "syk"),
+        "angsd_glformat": ("binary", "text", "binary_three", "beagle"),
+        "angsd_fastamethod": ("random", "common"),
+        "hostremoval_mode": ("strip", "replace", "remove"),
+        "bam_unmapped_type": ("discard", "keep", "bam", "fastq", "both"),
+        "malt_mode": ("BlastN", "BlastP", "BlastX"),
+        "malt_alignment_mode": ("Local", "SemiGlobal"),
+        "malt_memory_mode": ("load", "page", "map"),
+        "maltextract_filter": ("def_anc", "default", "ancient", "scan", "crawl", "srna"),
+    }
+    for k, values in documented_enums.items():
+        notes = rows.get(k, ("", ""))[1]
+        missing = [v for v in values if f"`{v}`" not in notes]
+        ok(not missing, f"README row {k} omits explicit allowed values {missing}")
+        ok("upstream mode value" not in notes,
+           f"README row {k} uses vague 'upstream mode value' placeholder")
+    ok("sneaky" not in readme,
+       "README must not document non-upstream angsd_fastamethod value 'sneaky'")
+
+
 def static_checks():
     print("== static checks (shell strictness, config wiring, env pins) ==")
     text = (REPO / "main.oxoflow").read_text(encoding="utf-8") + "\n" + \
@@ -224,14 +339,15 @@ def static_checks():
     main = (REPO / "main.oxoflow").read_text(encoding="utf-8")
     cfg = re.search(r"\[config\]\n(.*?)\n\[defaults\]", main, re.S).group(1)
     keys = re.findall(r"^([A-Za-z0-9_]+)\s*=", cfg, re.M)
-    allowed_unwired = {"udg_type", "out_dir", "save_reference"}  # metadata / documented no-op
-    unwired = []
+    allowed_unwired = {"out_dir", "save_reference"}  # documented no-ops only
+    actual_unwired = []
     for k in keys:
-        if k in allowed_unwired:
-            continue
         if not re.search(r"(?:\{config\.|config\.)" + re.escape(k) + r"(?![A-Za-z0-9_])", text):
-            unwired.append(k)
-    ok(not unwired, f"config keys not wired to any rule: {unwired}")
+            actual_unwired.append(k)
+    ok(set(actual_unwired) == allowed_unwired,
+       f"unwired config keys {sorted(actual_unwired)} must equal documented no-ops {sorted(allowed_unwired)}")
+    ok(not re.search(r"config\.out_dir(?![A-Za-z0-9_])", text),
+       "out_dir must remain unwired (documented no-op)")
 
     env = (REPO / "envs" / "eager.yaml").read_text(encoding="utf-8")
     dep_block = env.split("dependencies:", 1)[1] if "dependencies:" in env else ""
@@ -434,7 +550,7 @@ def static_checks():
         "raw_reads_dir": "test/fixtures/raw",
         "seqtype": "PE",
         "lane": 0,
-        "out_dir": "results",  # upstream './results'
+        "out_dir": "results",  # accepted no-op; outputs stay under results/
         "run_lanemerge": False,  # explicit gate for port directory input
         "multivcf_samples": ["S1", "S2"],  # fixture cohort selection
         "run_endor_spy": False,  # upstream runs endorSpy unconditionally
@@ -459,6 +575,29 @@ def static_checks():
     }
     for key, reason in upstream_not_exposed.items():
         ok(key not in config, f"unexpected unlisted upstream key {key}: {reason}")
+    readme_doc_checks(text, main, config, keys, allowed_unwired)
+
+
+def out_dir_behavior(sb):
+    print("== out_dir no-op behavior (README accuracy, engine dry-run + run) ==")
+    rc, out = sb.dry_run("out_dir=alt_results")
+    ok(rc == 0, f"dry-run with out_dir=alt_results failed:\n{out[-800:]}")
+    ok('outputs: ["results/' in out,
+       "dry-run with out_dir=alt_results must still declare outputs under results/")
+    ok('outputs: ["alt_results' not in out,
+       "dry-run with out_dir=alt_results must not relocate declared outputs")
+    sb.clean()
+    res, _ = sb.run(
+        "out_dir=alt_results",
+        target="input_reads_raw_cohort_S1",
+        label="out_dir=alt_results executed no-op",
+    )
+    if res.returncode == 0:
+        ok(sb.path("results/read_input/S1_R1.fastq.gz").exists()
+           and sb.path("results/read_input/S1_R2.fastq.gz").exists(),
+           "out_dir=alt_results must still write staged reads under results/read_input/")
+        ok(not sb.path("alt_results").exists(),
+           "out_dir=alt_results must not create an alt_results/ directory")
 
 
 # ---------------------------------------------------------------------------
@@ -2037,6 +2176,7 @@ def main():
         os.symlink(STUB_TOOLS, stubbin / name)
     sb = Sandbox(engine, stubbin, keep=args.keep)
     try:
+        out_dir_behavior(sb)
         plan_matrix(sb)
         default_chain(sb)
         mapper_matrix(sb)

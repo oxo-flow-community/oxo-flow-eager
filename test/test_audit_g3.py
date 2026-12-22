@@ -926,6 +926,17 @@ def mapdamage_pmdtools_branch_tests(sb):
             "pmdtools_masked must honor udg/platypus/large_ref",
         )
 
+    sb.clean()
+    res, calls = sb.run(
+        "run_pmdtools=true", "udg_type=minus",
+        target="pmdtools_cohort_S1", expect=1,
+        label="pmdtools invalid udg_type fail-closed",
+    )
+    tb.ok("unsupported udg_type 'minus'" in res.stdout,
+          "pmdtools must fail fast on unsupported udg_type=minus")
+    tb.ok(not tb.calls_of(calls, "pmdtools"),
+          "pmdtools invalid udg_type must not invoke pmdtools")
+
     # sexdeterrmine single_stranded + bedfile + failure injection.
     sb.clean()
     bed = sb.path("external-sexdet.bed").resolve()
@@ -953,6 +964,14 @@ def mapdamage_pmdtools_branch_tests(sb):
                 for line in txt.read_text().splitlines()
             ),
             "single_stranded=true must name BAMs *_singlestrand.bam in SexDet.txt",
+        )
+        tb.ok(
+            sb.path("results/deduplication/S1/S1_rmdup.bam").exists(),
+            "single_stranded=true must keep the canonical declared BAM name",
+        )
+        tb.ok(
+            not list(sb.path("results").rglob("*singlestrand*.bam")),
+            "single_stranded=true must not emit *_singlestrand.bam files under results/",
         )
 
     sb.clean()
@@ -1089,6 +1108,17 @@ def typed_parameter_tests(sb):
         and not sb.path("results/trimmed_bam/S1_udgfull.trimmed.bam").exists(),
         "bam_trim must skip udg_type=full like upstream",
     )
+    sb.clean()
+    res, calls = sb.run(
+        "run_trim_bam=true", "udg_type=minus",
+        target="bam_trim_cohort_S1", expect=1,
+        label="bam_trim invalid udg_type fail-closed",
+    )
+    tb.ok("unsupported udg_type 'minus'" in res.stdout,
+          "bam_trim must fail fast on unsupported udg_type=minus")
+    tb.ok(not tb.calls_of(calls, "bam")
+          and not sb.path("results/trimmed_bam/S1_udgminus.trimmed.bam").exists(),
+          "bam_trim invalid udg_type must not run trimBam or write _udgminus output")
 
     # write_allele_frequencies=true
     sb.clean()
