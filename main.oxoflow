@@ -49,8 +49,13 @@ lane = 0
 #     AdapterRemoval (and hostremoval_input_fastq); requires oxo-flow with
 #     input_groups support (>= 0.16.0). ---
 run_lanemerge = false
+# Library UDG treatment: none | half | full (upstream enum; none maps to
+# PMDTools --UDGminus). Invalid values fail fast in bam_trim and pmdtools.
 udg_type = "none"
 colour_chemistry = 4
+# Upstream output root; accepted as a no-op (not ported): every rule output
+# is declared under results/ in the engine workdir, so out_dir does not
+# relocate outputs (no publishDir).
 out_dir = "results"
 # --- skipping (upstream defaults: run everything except optional branches) ---
 skip_fastqc = false
@@ -80,6 +85,7 @@ qualitymax = 41
 # --- mapping ---
 mapper = "bwaaln"
 bwaalnn = 0.01
+# BWA aln -k: maximum edit distance allowed in a seed (bwaalnl is the seed length).
 bwaalnk = 2
 bwaalnl = 1024
 bwaalno = 2

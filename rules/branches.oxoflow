@@ -799,6 +799,10 @@ rootpath() {
     *) printf '%s/%s' "$ROOT" "$1" ;;
   esac
 }
+case "{config.udg_type}" in
+  none|half|full) ;;
+  *) echo "[oxo-flow-eager] error: unsupported udg_type '{config.udg_type}' for bam_trim (expected none, half or full)." >&2; exit 1 ;;
+esac
 mkdir -p results/trimmed_bam
 OUT="results/trimmed_bam/{sample}_udg{config.udg_type}.trimmed.bam"
 BAI="${OUT}.bai"

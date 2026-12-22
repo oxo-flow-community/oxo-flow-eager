@@ -224,11 +224,13 @@ Flags (`--samples`, `-j`, `-t`) come before `KEY=VALUE` overrides. See
 
 ## Outputs and QC
 
-Representative deliverables under `out_dir` (default `results/`):
+Representative deliverables under `results/` in the engine workdir (`out_dir`
+is accepted for upstream compatibility but is a no-op; outputs cannot be
+relocated with it):
 
 - `reference_genome/` — canonical `fasta_index/reference.fa` (+ `.fai`),
-  `reference.dict`, `bwa_index/`, `bt2_index/` (Bowtie2), and
-  `circularmapper_index/` (circularmapper).
+  `fasta_index/reference.dict` and `seq_dict/reference.dict`, `bwa_index/`,
+  `bt2_index/` (Bowtie2), and `circularmapper_index/` (circularmapper).
 - `read_input/{sample}_R{1,2}.fastq.gz`, `pre_ar_reads/`, `mapping_reads/` —
   staged canonical inputs; `fastqc/input_fastq/`,
   `fastqc/after_clipping/`, `adapterremoval/output/`, `FastP/` (poly-G).
@@ -242,7 +244,8 @@ Representative deliverables under `out_dir` (default `results/`):
   `mapdamage/`; `qualimap/{sample}_rmdup_bamqc/qualimapReport.html`.
 - `genotyping/` — `pileupcaller.{double,single}.{snp,geno,ind}`,
   `{double,single}_eigenstrat_coverage.txt` (+ `_mqc.json`), GATK/FreeBayes/
-  ANGSD VCF/GLF outputs, `multivcfanalyzer/`, `consensus_sequence/`.
+  ANGSD VCF/GLF outputs; `multivcfanalyzer/` and `consensus_sequence/` are
+  results-root siblings.
 - Gated QC branches: `sex_determination/SexDet.txt` +
   `sexdeterrmine.json`, `mtnucratio/`, `nuclear_contamination/`,
   `endorspy/`, `bedtools/{sample}_rmdup.{breadth,depth}.gz`, `multiqc/`
@@ -279,7 +282,9 @@ resolves from `PATH`, BAM input keys, split `kraken2_db`/`malt_db`,
 `colour_chemistry=2` is required to actually run fastp poly-G when
 `complexity_filter_poly_g=true`; `skip_collapse=true` and `single_end=true`
 fail fast (not ported); `genotyping_source` must be `raw`; `save_reference`
-is a no-op (references are always kept); `run_maltextract` requires
+is a no-op (references are always kept); `out_dir` is accepted as a no-op
+(all outputs are written under `results/` in the engine workdir);
+`run_maltextract` requires
 `metagenomic_tool="malt"` and the taxon/NCBI files; `run_mtnucratio`
 requires a reference with the `MT` contig (or `mtnucratio_header`).
 
@@ -293,9 +298,9 @@ requires a reference with the `MT` contig (or `mtnucratio_header`).
 | `seqtype` | "PE" | `PE`; PE-only port |
 | `lane` | 0 | int; directory-input lane id (0) |
 | `run_lanemerge` | false | bool; gate for multi-lane merge; requires oxo-flow >= 0.16.0 (`input_groups`); all samples must be lane-tagged |
-| `udg_type` | "none" | `none` \| `half` \| `full` \| `minus` (library UDG treatment used by damage/genotyping tools) |
+| `udg_type` | "none" | library UDG treatment: `none` (default; PMDTools `--UDGminus`) \| `half` \| `full` (upstream enum; other values fail fast in `bam_trim`/`pmdtools`) |
 | `colour_chemistry` | 4 | int; 2 = 2-colour (enables fastp poly-G when `complexity_filter_poly_g=true`), 4 = 4-colour (no fastp) |
-| `out_dir` | "results" | directory; output root |
+| `out_dir` | "results" | directory; accepted no-op (not ported) — outputs are always written under `results/` in the engine workdir |
 | `skip_fastqc` | false | bool |
 | `skip_adapterremoval` | false | bool |
 | `skip_preseq` | false | bool |
@@ -320,13 +325,13 @@ requires a reference with the `MT` contig (or `mtnucratio_header`).
 |---|---|---|
 | `mapper` | "bwaaln" | `bwaaln` (default), `bwamem`, `bowtie2`, `circularmapper` |
 | `bwaalnn` | 0.01 | float; BWA aln `-n` mismatch fraction |
-| `bwaalnk` | 2 | int; BWA aln `-k` seed length |
+| `bwaalnk` | 2 | int; BWA aln `-k` maximum edit distance allowed in a seed |
 | `bwaalnl` | 1024 | int; BWA aln `-l` seed length |
 | `bwaalno` | 2 | int; BWA aln `-o` gap-open penalty |
 | `large_ref` | false | bool; CSI index (`samtools index -c`) for large references |
 | `save_reference` | false | bool; no-op (references always kept under `results/reference_genome/`) |
 | `bt2_alignmode` | "local" | `local` \| `end-to-end` |
-| `bt2_sensitivity` | "sensitive" | bowtie2 preset (`sensitive`, `very-sensitive`, ...) |
+| `bt2_sensitivity` | "sensitive" | bowtie2 preset: `no-preset` \| `very-fast` \| `fast` \| `sensitive` (default) \| `very-sensitive` |
 | `bt2n` | 0 | int; bowtie2 -N mismatches in seed |
 | `bt2l` | 0 | int; bowtie2 seed length |
 | `bt2_trim5` | 0 | int; bases trimmed from 5' end (bp) |
@@ -360,7 +365,7 @@ requires a reference with the `MT` contig (or `mtnucratio_header`).
 | `min_adap_overlap` | 1 | int; minimum adapter overlap (bp) |
 | `run_genotyping` | false | bool; enable genotyping branch |
 | `genotyping_tool` | (empty) | empty (off) or `pileupcaller`, `ug`, `hc`, `freebayes`, `angsd` |
-| `genotyping_source` | "raw" | `raw` only (deduplicated BAM channel; other values fail fast) |
+| `genotyping_source` | "raw" | `raw` only (deduplicated BAM; upstream `pmd`, `trimmed`, `rescaled` are not ported and fail fast) |
 | `pileupcaller_method` | "randomHaploid" | `randomHaploid` \| `randomDiploid` \| `majorityCall` |
 | `pileupcaller_transitions_mode` | "AllSites" | `AllSites` \| `SkipTransitions` \| `TransitionsMissing` |
 | `pileupcaller_min_map_quality` | 30 | int; minimum mapping quality |
@@ -370,18 +375,18 @@ requires a reference with the `MT` contig (or `mtnucratio_header`).
 | `gatk_call_conf` | 30 | float; GATK call confidence threshold |
 | `gatk_ploidy` | 2 | int; ploidy |
 | `gatk_downsample` | 250 | int; GATK downsampling target |
-| `gatk_ug_genotype_model` | "SNP" | GATK UnifiedGenotyper `-glm` model |
-| `gatk_ug_out_mode` | "EMIT_VARIANTS_ONLY" | GATK UnifiedGenotyper output mode |
+| `gatk_ug_genotype_model` | "SNP" | GATK UnifiedGenotyper `-glm` model: `SNP` (default) \| `INDEL` \| `BOTH` \| `GENERALPLOIDYSNP` \| `GENERALPLOIDYINDEL` |
+| `gatk_ug_out_mode` | "EMIT_VARIANTS_ONLY" | GATK UnifiedGenotyper output mode: `EMIT_VARIANTS_ONLY` (default) \| `EMIT_ALL_SITES` \| `EMIT_ALL_CONFIDENT_SITES` |
 | `gatk_ug_defaultbasequalities` | (empty) | GATK3 default base-qualities override |
-| `gatk_hc_out_mode` | "EMIT_VARIANTS_ONLY" | GATK HaplotypeCaller output mode |
-| `gatk_hc_emitrefconf` | "GVCF" | GATK HaplotypeCaller emit-ref-confidence mode |
+| `gatk_hc_out_mode` | "EMIT_VARIANTS_ONLY" | GATK HaplotypeCaller output mode: `EMIT_VARIANTS_ONLY` (default) \| `EMIT_ALL_ACTIVE_SITES` \| `EMIT_ALL_CONFIDENT_SITES` |
+| `gatk_hc_emitrefconf` | "GVCF" | GATK HaplotypeCaller emit-ref-confidence mode: `GVCF` (default) \| `NONE` \| `BP_RESOLUTION` |
 | `freebayes_p` | 2 | int; FreeBayes ploidy |
 | `freebayes_C` | 1 | int; FreeBayes minimum supporting observations |
 | `freebayes_g` | 0 | int; FreeBayes minimum gap size |
-| `angsd_glmodel` | "samtools" | ANGSD genotype-likelihood model (`samtools`, ...) |
-| `angsd_glformat` | "binary" | `binary` \| `text` (writes `.glf.gz`) |
+| `angsd_glmodel` | "samtools" | ANGSD genotype-likelihood model: `samtools` (default) \| `gatk` \| `soapsnp` \| `syk` (numeric 1-4 also accepted) |
+| `angsd_glformat` | "binary" | `binary` (default) \| `text` (writes `.glf.gz`; numeric 1/4 accepted; upstream `beagle`/`binary_three` are not ported and fail fast) |
 | `angsd_createfasta` | false | bool; have ANGSD create a FASTA (-doFasta) |
-| `angsd_fastamethod` | "random" | `random` \| `sneaky` allele-frequency method |
+| `angsd_fastamethod` | "random" | ANGSD `-doFasta` base-calling mode: `random` (default) \| `common` |
 | `run_bcftools_stats` | true | bool; default true (runs when a compatible genotyping tool is active) |
 | `bcftools_stats_source` | "auto" | `auto` or explicit `unifiedgenotyper` \| `haplotypecaller` \| `freebayes` |
 | `run_vcf2genome` | false | bool; enable the VCF2Genome consensus branch |
@@ -408,9 +413,9 @@ requires a reference with the `MT` contig (or `mtnucratio_header`).
 | `input_bam` | (empty) | path; input BAM when `bam_input=true` |
 | `run_convertinputbam` | false | bool; with `bam_input=true`, convert BAM to paired FASTQs |
 | `hostremoval_input_fastq` | false | bool; enable host-removal helper on raw FASTQs |
-| `hostremoval_mode` | "remove" | `remove` (default) \| upstream mode value |
+| `hostremoval_mode` | "remove" | `strip` \| `replace` \| `remove` (default) (upstream enum; passed to `extract_map_reads.py -m`) |
 | `run_bam_filtering` | false | bool; enable BAM filtering |
-| `bam_unmapped_type` | "discard" | `discard` (default) \| `fastq` (metagenomic branches require `fastq`) |
+| `bam_unmapped_type` | "discard" | `discard` (default) \| `fastq` (metagenomic branches require `fastq`; upstream `keep`/`bam`/`both` are not ported and fail fast) |
 | `bam_mapping_quality_threshold` | 0 | int; minimum mapping quality for BAM filtering |
 | `run_endor_spy` | false | bool; enable endorSpy (helper from PATH; off by default) |
 | `run_bedtools_coverage` | false | bool; enable bedtools coverage |
@@ -463,18 +468,18 @@ requires a reference with the `MT` contig (or `mtnucratio_header`).
 | `metagenomic_complexity_entropy` | 0.3 | float; entropy threshold for low-complexity filtering |
 | `metagenomic_min_support_reads` | 1 | int; minimum supporting reads |
 | `percent_identity` | 85 | float/int; percent identity threshold |
-| `malt_mode` | "BlastN" | `BlastN` \| ... |
-| `malt_alignment_mode` | "SemiGlobal" | `SemiGlobal` \| ... |
+| `malt_mode` | "BlastN" | `BlastN` (default) \| `BlastP` \| `BlastX` (upstream enum) |
+| `malt_alignment_mode` | "SemiGlobal" | `Local` \| `SemiGlobal` (default) (upstream enum) |
 | `malt_top_percent` | 1 | int; top percent for MALT |
 | `malt_min_support_mode` | "percent" | `percent` \| `reads` |
 | `malt_min_support_percent` | 0.01 | float; minimum support fraction |
 | `malt_max_queries` | 100 | int; maximum queries |
-| `malt_memory_mode` | "load" | `load` \| `map` |
+| `malt_memory_mode` | "load" | `load` (default) \| `page` \| `map` |
 | `malt_sam_output` | false | bool; request SAM output from MALT |
 | `run_maltextract` | false | bool; enable MaltExtract (requires MALT) |
 | `maltextract_taxon_list` | (empty) | path; required with MaltExtract |
 | `maltextract_ncbifiles` | (empty) | path; required with MaltExtract |
-| `maltextract_filter` | "def_anc" | MaltExtract filter preset (e.g. `def_anc`) |
+| `maltextract_filter` | "def_anc" | MaltExtract filter preset: `def_anc` (default) \| `default` \| `ancient` \| `scan` \| `crawl` \| `srna` (upstream enum) |
 | `maltextract_toppercent` | 0.01 | float; top percent |
 | `maltextract_destackingoff` | false | bool; disable destacking in MaltExtract |
 | `maltextract_downsamplingoff` | false | bool; disable downsampling in MaltExtract |
@@ -483,7 +488,7 @@ requires a reference with the `MT` contig (or `mtnucratio_header`).
 | `maltextract_megansummary` | false | bool; emit MEGAN summary from MaltExtract |
 | `maltextract_percentidentity` | 85.0 | float; percent identity |
 | `maltextract_topalignment` | false | bool; emit top-alignment output from MaltExtract |
-| `single_stranded` | false | bool; single-stranded library mode (`_singlestrand` BAM suffix; also selects single-strand genotyping/eigenstrat twins) |
+| `single_stranded` | false | bool; single-stranded library mode (selects single-strand pileupCaller/eigenstrat twins, bam_trim clip set, mapDamage/MALTExtract single-stranded flags; sexdeterrmine scratch symlinks use `_singlestrand.bam` in `SexDet.txt` — not a declared BAM output suffix) |
 
 ## Fidelity
 
@@ -514,6 +519,9 @@ Documented limitations and deviations:
   `get_software_versions`; references use canonical `reference.fa` /
   `reference.dict` names and outputs are written directly at their
   `results/...` paths (no `publishDir`).
+- **`out_dir` is a no-op:** accepted for upstream compatibility but not
+  ported; all rule outputs are declared under `results/` in the engine
+  workdir, so `--arg out_dir=...` does not relocate them (no `publishDir`).
 - **Helpers:** the default path is fully provided by `envs/eager.yaml`.
   Optional `endor_spy` (`endorS.py`) and host-removal `extract_map_reads.py`
   resolve their upstream helpers from `PATH` and fail fast when absent.
