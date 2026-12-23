@@ -550,10 +550,11 @@ pileupCaller/GATK/FreeBayes/ANGSD genotyping, filters, reference handling,
 downstream QC and metagenomics branches, MultiQC staging/fail-closed checks,
 failure injection, rerun recovery and numeric/content/gzip assertions. The
 stubs assert command-line and output contracts; they do not implement the
-bioinformatics algorithms. The suite needs only `oxo-flow`, `bash` and
-`python3` (pandas is optional for `kraken_merge`); it does not build conda
-environments or use the network. CI pins the oxo-flow v0.38.0 release asset
-with its SHA-256.
+bioinformatics algorithms. The suite needs `oxo-flow`, `bash` and `python3`
+with `pandas` (for the `kraken_merge` execution test, which always runs); it
+does not build conda environments or use the network. CI pins the oxo-flow
+v0.38.0 release asset with its SHA-256 and installs Python + `pandas` for the
+test runner (see `.github/workflows/ci.yml`).
 
 **Non-destructive:** before cleaning the tree, `test/run.sh` backs up any
 existing `results/`, `.oxo-flow/` and `logs/` to a sibling backup directory

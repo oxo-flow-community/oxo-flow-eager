@@ -483,16 +483,6 @@ def scratch_tests(sb):
             info = tarfile.TarInfo(name)
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
-    merge_available = subprocess.run(
-        ["python3", "-c", "import pandas"],
-        cwd=str(sb.wd),
-        env=sb.env(None, {"PYTHONNOUSERSITE": "1"}),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ).returncode == 0
-    merge_targets = ["kraken_merge"] if merge_available else []
-    if not merge_available:
-        print("  SKIP: kraken_merge execution requires pandas in test python3")
     res, calls = sb.run(
         "run_metagenomic_screening=true",
         "run_bam_filtering=true",
@@ -507,7 +497,8 @@ def scratch_tests(sb):
             "metagenomic_complexity_filter_cohort_S2",
             "kraken_cohort_S1", "kraken_cohort_S2",
             "kraken_parse_cohort_S1", "kraken_parse_cohort_S2",
-        ] + merge_targets,
+            "kraken_merge",
+        ],
         env_extra={"PYTHONNOUSERSITE": "1"},
         label="kraken scratch multisample",
     )
@@ -558,19 +549,20 @@ def scratch_tests(sb):
             ),
             "metagenomic complexity filter outputs missing",
         )
-        if merge_available:
-            rc = sb.path(
-                "results/metagenomic_classification/kraken/kraken_read_count.csv"
-            )
-            km = sb.path(
-                "results/metagenomic_classification/kraken/kraken_kmer_duplication.csv"
-            )
-            tb.ok(
-                rc.exists() and "TAXID" in rc.read_text()
-                and "S1" in rc.read_text() and "S2" in rc.read_text()
-                and km.exists() and "123" in km.read_text(),
-                "kraken_merge outputs missing/wrong",
-            )
+        # kraken_merge runs unconditionally above (pandas is a test dependency
+        # installed by CI); never silently drop its assertions.
+        rc = sb.path(
+            "results/metagenomic_classification/kraken/kraken_read_count.csv"
+        )
+        km = sb.path(
+            "results/metagenomic_classification/kraken/kraken_kmer_duplication.csv"
+        )
+        tb.ok(
+            rc.exists() and "TAXID" in rc.read_text()
+            and "S1" in rc.read_text() and "S2" in rc.read_text()
+            and km.exists() and "123" in km.read_text(),
+            "kraken_merge outputs missing/wrong",
+        )
 
     sb.clean()
     out = sb.path(

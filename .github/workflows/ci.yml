@@ -20,5 +20,20 @@ jobs:
           sudo mv oxo-flow /usr/local/bin/
           oxo-flow --version
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pandas for test python3 (kraken_merge execution tests)
+        # envs/eager.yaml pins conda pandas=1.2.4 (Python 3.9); pandas 1.2.4 has
+        # no wheels for runner Pythons and setup-python publishes no 3.9 build
+        # for ubuntu-26.04. Test scripts use long-stable pandas APIs, so the
+        # runner installs a pinned 2.x build; merge_kraken_res.py runs inside
+        # the rule on `python3` (PYTHONNOUSERSITE=1 in tests), so install into
+        # this python's system site-packages via setup-python.
+        run: |
+          python3 -m pip install --disable-pip-version-check pandas==2.3.3
+          python3 -c "import sys, pandas; print(sys.executable, sys.version.split()[0], 'pandas', pandas.__version__)"
+
       - name: Validate, lint, dry-run
         run: ./test/run.sh
