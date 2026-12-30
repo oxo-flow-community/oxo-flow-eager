@@ -11,6 +11,7 @@
 #   merge via input_groups)] ->
 #   [fastp poly-G filter, off by default] -> AdapterRemoval ->
 #   FASTQC_AFTER_CLIPPING -> BWA aln -> SAMTOOLS_FLAGSTAT ->
+#   endorSpy (unconditional, like upstream) ->
 #   MarkDuplicates (default dedupper) / [DeDup] -> PRESEQ ->
 #   DamageProfiler -> Qualimap -> [pileupCaller genotyping +
 #   eigenstrat_snp_coverage, off by default] -> MultiQC
@@ -114,8 +115,13 @@ damageprofiler_yaxis = 0.30
 # --- genotyping (pileupCaller branch) ---
 run_genotyping = false
 genotyping_tool = ""
-# Only "raw" (the deduplicated BAM) is wired; other upstream values fail
-# fast in the genotyping rules instead of silently using raw reads.
+# Upstream genotyping input selection (main.nf 2373-2406): "raw" and
+# "trimmed" use the bamutils channel (trimmed BAM when run_trim_bam=true and
+# udg_type is none/half, otherwise the deduplicated BAM; "trimmed" also
+# requires run_trim_bam=true, as upstream exits 1 without it); "pmd" uses
+# the pmdtools BAM and requires run_pmdtools; "rescaled" uses the mapDamage
+# rescaling BAM and requires run_mapdamage_rescaling. Invalid combinations
+# fail fast in genotyping_input_invalid.
 genotyping_source = "raw"
 # Both are passed to pileupCaller: --<pileupcaller_method> and the
 # AllSites / SkipTransitions / TransitionsMissing mode.
@@ -143,7 +149,6 @@ hostremoval_mode = "remove"
 run_bam_filtering = false
 bam_unmapped_type = "discard"
 bam_mapping_quality_threshold = 0
-run_endor_spy = false
 run_bedtools_coverage = false
 anno_file = ""
 anno_file_is_unsorted = false
@@ -1479,17 +1484,22 @@ time_limit = "4h"
 
 # ------------------------------------------------------------------
 # R14  QUALIMAP  (mc_small: 2 cpu / 4G / 4h)
-#      Verbatim: qualimap bamqc -bam <rmdup bam> -nt 2 -outdir .
+#      Verbatim: qualimap bamqc -bam <bam> -nt 2 -outdir .
 #      -outformat "HTML" --java-mem-size=4G (no snpcapture bed by
 #      default). NOTE: this build writes the report INTO the outdir
 #      itself, and with -outdir . it exits 0 while writing nothing
 #      (live: 'Output folder already exists' + missing qualimapReport)
 #      — so point the outdir straight at the declared output dir.
+#      Upstream qualimap consumes ch_addlibmerge_for_qualimap, which is
+#      the bamutils channel: the trimmed BAM when run_trim_bam=true and
+#      udg_type is none/half, otherwise the deduplicated BAM (including
+#      udg_type=full, which upstream never trims). Two mutually exclusive
+#      producers keep the canonical output path/MultiQC contract.
 # ------------------------------------------------------------------
 [[rules]]
 name = "qualimap"
-description = "BAM QC with Qualimap bamqc on the deduplicated BAM"
-when = "!config.skip_qualimap"
+description = "BAM QC with Qualimap bamqc on the deduplicated BAM (or untrimmed full-UDG BAM)"
+when = "!config.skip_qualimap && (!config.run_trim_bam || config.udg_type == 'full')"
 input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
 output = ["results/qualimap/{sample}_rmdup_bamqc/qualimapReport.html"]
 shell = '''
@@ -1512,6 +1522,216 @@ tags = ["qc", "bam"]
 threads = 2
 memory = "4G"
 time_limit = "4h"
+
+[[rules]]
+name = "qualimap_trimmed"
+description = "BAM QC with Qualimap bamqc on the trimmed BAM (run_trim_bam=true, udg_type none/half)"
+when = "!config.skip_qualimap && config.run_trim_bam && config.udg_type != 'full'"
+input = ["results/trimmed_bam/{sample}_udg{config.udg_type}.trimmed.bam"]
+output = ["results/qualimap/{sample}_rmdup_bamqc/qualimapReport.html"]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/qualimap
+cd results/qualimap
+rm -rf "{sample}_rmdup_bamqc"
+qualimap bamqc -bam "$(rootpath "{input[0]}")" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" --java-mem-size=$(( {effective_memory_mb} * 3 / 4 ))M
+'''
+tags = ["qc", "bam"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "4h"
+
+# ------------------------------------------------------------------
+# R15a GENOTYPING_INPUT — canonical genotyping BAM selection.
+#      Mirrors upstream main.nf 2373-2406 exactly: "raw" and "trimmed"
+#      consume the bamutils channel (trimmed BAM when run_trim_bam=true
+#      and udg_type is none/half; otherwise the deduplicated BAM; note
+#      upstream 2.5.3 routes BOTH raw and trimmed through that channel,
+#      so raw with run_trim_bam=true also receives the trimmed BAM).
+#      "trimmed" additionally requires run_trim_bam=true (upstream
+#      exits 1 otherwise), "pmd" consumes the pmdtools BAM and requires
+#      run_pmdtools, "rescaled" consumes the mapDamage rescaling BAM and
+#      requires run_mapdamage_rescaling. The producers below declare the
+#      same canonical output with mutually exclusive when-gates; invalid
+#      combinations are caught by genotyping_input_invalid, which fails
+#      closed with upstream's error message. The staged BAM is a hard
+#      link (copy fallback) so all genotyping rules consume one declared
+#      path without duplicating BAM bytes.
+# ------------------------------------------------------------------
+[[rules]]
+name = "genotyping_input_rmdup"
+description = "Stage the deduplicated BAM as the canonical genotyping input (genotyping_source raw/trimmed without active trimming)"
+when = "config.run_genotyping && (config.genotyping_source == 'raw' || (config.genotyping_source == 'trimmed' && config.run_trim_bam)) && (!config.run_trim_bam || config.udg_type == 'full')"
+input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
+output = ["results/genotyping_input/{sample}.bam"]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/genotyping_input
+OUT="results/genotyping_input/{sample}.bam"
+rm -f -- "$OUT" "$OUT.bai"
+SRC="$(rootpath "{input[0]}")"
+if [ ! -s "$SRC" ]; then
+  echo "[oxo-flow-eager] error: genotyping input BAM missing/empty: $SRC" >&2
+  exit 1
+fi
+if ! ln "$SRC" "$OUT" 2>/dev/null; then
+  cp "$SRC" "$OUT"
+fi
+test -s "$OUT"
+'''
+tags = ["genotyping", "bam"]
+
+[rules.resources]
+threads = 1
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "genotyping_input_trimmed"
+description = "Stage the trimmed BAM as the canonical genotyping input (run_trim_bam=true, udg_type none/half)"
+when = "config.run_genotyping && (config.genotyping_source == 'raw' || config.genotyping_source == 'trimmed') && config.run_trim_bam && config.udg_type != 'full'"
+input = ["results/trimmed_bam/{sample}_udg{config.udg_type}.trimmed.bam"]
+output = ["results/genotyping_input/{sample}.bam"]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/genotyping_input
+OUT="results/genotyping_input/{sample}.bam"
+rm -f -- "$OUT" "$OUT.bai"
+SRC="$(rootpath "{input[0]}")"
+if [ ! -s "$SRC" ]; then
+  echo "[oxo-flow-eager] error: trimmed genotyping input BAM missing/empty: $SRC" >&2
+  exit 1
+fi
+if ! ln "$SRC" "$OUT" 2>/dev/null; then
+  cp "$SRC" "$OUT"
+fi
+test -s "$OUT"
+'''
+tags = ["genotyping", "bam"]
+
+[rules.resources]
+threads = 1
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "genotyping_input_pmd"
+description = "Stage the pmdtools BAM as the canonical genotyping input (genotyping_source=pmd, run_pmdtools=true)"
+when = "config.run_genotyping && config.genotyping_source == 'pmd' && config.run_pmdtools"
+input = ["results/pmdtools/{sample}.pmd.bam"]
+output = ["results/genotyping_input/{sample}.bam"]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/genotyping_input
+OUT="results/genotyping_input/{sample}.bam"
+rm -f -- "$OUT" "$OUT.bai"
+SRC="$(rootpath "{input[0]}")"
+if [ ! -s "$SRC" ]; then
+  echo "[oxo-flow-eager] error: pmdtools genotyping input BAM missing/empty: $SRC" >&2
+  exit 1
+fi
+if ! ln "$SRC" "$OUT" 2>/dev/null; then
+  cp "$SRC" "$OUT"
+fi
+test -s "$OUT"
+'''
+tags = ["genotyping", "bam"]
+
+[rules.resources]
+threads = 1
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "genotyping_input_rescaled"
+description = "Stage the mapDamage-rescaled BAM as the canonical genotyping input (genotyping_source=rescaled, run_mapdamage_rescaling=true)"
+when = "config.run_genotyping && config.genotyping_source == 'rescaled' && config.run_mapdamage_rescaling"
+input = ["results/damage_rescaling/{sample}_rmdup_rescaled.bam"]
+output = ["results/genotyping_input/{sample}.bam"]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/genotyping_input
+OUT="results/genotyping_input/{sample}.bam"
+rm -f -- "$OUT" "$OUT.bai"
+SRC="$(rootpath "{input[0]}")"
+if [ ! -s "$SRC" ]; then
+  echo "[oxo-flow-eager] error: rescaled genotyping input BAM missing/empty: $SRC" >&2
+  exit 1
+fi
+if ! ln "$SRC" "$OUT" 2>/dev/null; then
+  cp "$SRC" "$OUT"
+fi
+test -s "$OUT"
+'''
+tags = ["genotyping", "bam"]
+
+[rules.resources]
+threads = 1
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "genotyping_input_invalid"
+description = "Fail fast on an invalid genotyping_source combination before any genotyping rule runs (upstream main.nf exit 1 guards)"
+when = "config.run_genotyping && ((config.genotyping_source == 'trimmed' && !config.run_trim_bam) || (config.genotyping_source == 'pmd' && !config.run_pmdtools) || (config.genotyping_source == 'rescaled' && !config.run_mapdamage_rescaling) || (config.genotyping_source != 'raw' && config.genotyping_source != 'trimmed' && config.genotyping_source != 'pmd' && config.genotyping_source != 'rescaled'))"
+input = []
+output = ["results/genotyping_input/{sample}.bam"]
+shell = '''
+set -euo pipefail
+if [ "{config.genotyping_source}" = "trimmed" ]; then
+  echo "[oxo-flow-eager] error: Cannot run genotyping with 'trimmed' source without running BAM trimming (--run_trim_bam)! Please check input parameters." >&2
+elif [ "{config.genotyping_source}" = "pmd" ]; then
+  echo "[oxo-flow-eager] error: Cannot run genotyping with 'pmd' source without running pmdtools (--run_pmdtools)! Please check input parameters." >&2
+elif [ "{config.genotyping_source}" = "rescaled" ]; then
+  echo "[oxo-flow-eager] error: Cannot run genotyping with 'rescaled' source without running damage rescaling (--run_mapdamage_rescaling)! Please check input parameters." >&2
+else
+  echo "[oxo-flow-eager] error: unsupported genotyping_source '{config.genotyping_source}' (supported: raw, trimmed, pmd, rescaled)." >&2
+fi
+exit 1
+'''
+tags = ["genotyping"]
+
+[rules.resources]
+threads = 1
+memory = "4G"
+time_limit = "1h"
 
 # ------------------------------------------------------------------
 # R15  GENOTYPING_PILEUPCALLER  (mc_small: 2 cpu / 4G / 4h)
@@ -1549,7 +1769,7 @@ input = [
     "results/reference_genome/fasta_index/reference.fa.fai",
 ]
 expand_inputs = [
-    { pattern = "results/deduplication/{sample}/{sample}_rmdup.bam", variables = { sample = "config.samples_list" } }
+    { pattern = "results/genotyping_input/{sample}.bam", variables = { sample = "config.samples_list" } }
 ]
 output = [
     "results/genotyping/pileupcaller.double.snp",
@@ -1565,10 +1785,6 @@ rootpath() {
     *) printf '%s/%s' "$ROOT" "$1" ;;
   esac
 }
-if [ "{config.genotyping_source}" != "raw" ]; then
-  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
-  exit 1
-fi
 if [ -z "{config.pileupcaller_snpfile}" ] || [ -z "{config.pileupcaller_bedfile}" ]; then
   echo "[oxo-flow-eager] error: please check your pileupCaller bed file and snp file parameters. You must supply a bed file and a snp file (run_genotyping with genotyping_tool=pileupcaller requires pileupcaller_bedfile=... and pileupcaller_snpfile=...)." >&2
   exit 1
@@ -1657,7 +1873,7 @@ input = [
     "results/reference_genome/fasta_index/reference.fa.fai",
 ]
 expand_inputs = [
-    { pattern = "results/deduplication/{sample}/{sample}_rmdup.bam", variables = { sample = "config.samples_list" } }
+    { pattern = "results/genotyping_input/{sample}.bam", variables = { sample = "config.samples_list" } }
 ]
 output = [
     "results/genotyping/pileupcaller.single.snp",
@@ -1673,10 +1889,6 @@ rootpath() {
     *) printf '%s/%s' "$ROOT" "$1" ;;
   esac
 }
-if [ "{config.genotyping_source}" != "raw" ]; then
-  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
-  exit 1
-fi
 if [ -z "{config.pileupcaller_snpfile}" ] || [ -z "{config.pileupcaller_bedfile}" ]; then
   echo "[oxo-flow-eager] error: please check your pileupCaller bed file and snp file parameters. You must supply a bed file and a snp file (run_genotyping with genotyping_tool=pileupcaller requires pileupcaller_bedfile=... and pileupcaller_snpfile=...)." >&2
   exit 1
@@ -1900,6 +2112,7 @@ depends_on = [
     "damageprofiler",
     "mapdamage_calculation",
     "qualimap",
+    "qualimap_trimmed",
     "genotyping_pileupcaller",
     "genotyping_pileupcaller_single",
     "eigenstrat_snp_coverage",
@@ -1911,6 +2124,7 @@ depends_on = [
     "sexdeterrmine",
     "mtnucratio",
     "endor_spy",
+    "endor_spy_filtered",
     "nuclear_contamination",
     "print_nuclear_contamination",
     "multivcfanalyzer",
@@ -2042,11 +2256,10 @@ if [ "{config.run_mtnucratio}" = "true" ]; then
     stage_file mutnucratio "$ROOT/results/mtnucratio/${s}_rmdup.bam.mtnucratiomtnuc.json"
   done
 fi
-if [ "{config.run_endor_spy}" = "true" ]; then
-  for s in $SAMPLES; do
-    stage_file endorspy "$ROOT/results/endorspy/${s}_endogenous_dna_mqc.json"
-  done
-fi
+# Upstream endorSpy runs unconditionally, so its MultiQC JSON is always staged.
+for s in $SAMPLES; do
+  stage_file endorspy "$ROOT/results/endorspy/${s}_endogenous_dna_mqc.json"
+done
 if [ "{config.run_nuclear_contamination}" = "true" ]; then
   stage_file nuclear_contamination "$ROOT/results/nuclear_contamination/nuclear_contamination_mqc.json"
 fi

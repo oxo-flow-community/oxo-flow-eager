@@ -12,9 +12,9 @@ name = "branches"
 # (no container-absolute paths): nuclear_contamination uses pinned
 # samtools/angsd/contamination plus bundled HapMapChrX.gz and
 # scripts/print_x_contamination.py; sexdeterrmine uses pinned samtools and
-# sexdeterrmine; endor_spy requires the upstream `endorS.py` helper and
-# hostremoval requires `extract_map_reads.py`, which are not pinned in
-# envs/eager.yaml (those branches fail fast if the helper is absent).
+# sexdeterrmine; endor_spy and hostremoval invoke the upstream helpers
+# bundled verbatim in scripts/ (endorS.py, pure stdlib; extract_map_reads.py,
+# using the pinned pysam/xopen from envs/eager.yaml).
 #
 # Ported here (were listed as excluded):
 #   unzip_reference, bwamem, make_bt2_index, bowtie2, circulargenerator,
@@ -520,10 +520,15 @@ rootpath() {
 }
 mkdir -p results/hostremoved_fastq
 rm -f results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz
+HELPER="$ROOT/scripts/extract_map_reads.py"
+if [ ! -s "$HELPER" ]; then
+  echo "[oxo-flow-eager] error: bundled extract_map_reads.py helper missing: $HELPER" >&2
+  exit 1
+fi
 samtools index "$(rootpath "{input[0]}")"
 MERGED=""
 if [ "{config.skip_collapse}" != "true" ]; then MERGED="-merged"; fi
-extract_map_reads.py "$(rootpath "{input[0]}")" "$(rootpath "{input[1]}")" -rev "$(rootpath "{input[2]}")" -m {config.hostremoval_mode} $MERGED -of "results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz" -or "results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz" -t {threads}
+python3 "$HELPER" "$(rootpath "{input[0]}")" "$(rootpath "{input[1]}")" -rev "$(rootpath "{input[2]}")" -m {config.hostremoval_mode} $MERGED -of "results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz" -or "results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz" -t {threads}
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -624,14 +629,18 @@ time_limit = "4h"
 
 # ------------------------------------------------------------------
 # B12  ENDOR_SPY — endogenous content estimate (upstream endorSpy).
-#      Upstream runs it unconditionally after flagstat; the port gates it
-#      on run_endor_spy (the previously documented exclusion) — default
-#      false keeps the default path unchanged.
+#      Upstream runs endorSpy unconditionally on the pre-filter
+#      samtools_flagstat output; when run_bam_filtering is true it also
+#      passes the post-filter flagstat (samtools_flagstat_after_filter)
+#      so endorS.py reports both endogenous_dna and endogenous_dna_post.
+#      Two mutually exclusive producers mirror that if/else and keep the
+#      canonical MultiQC JSON path. The helper is bundled verbatim at
+#      scripts/endorS.py (pure stdlib).
 # ------------------------------------------------------------------
 [[rules]]
 name = "endor_spy"
-description = "Endogenous DNA estimate via endorS.py (upstream endorSpy)"
-when = "config.run_endor_spy"
+description = "Endogenous DNA estimate via endorS.py on the pre-filter flagstat (upstream endorSpy; no BAM filtering)"
+when = "!config.run_bam_filtering"
 input = ["results/samtools/stats/{sample}_flagstat.stats"]
 output = ["results/endorspy/{sample}_endogenous_dna_mqc.json"]
 shell = '''
@@ -645,9 +654,10 @@ rootpath() {
 }
 mkdir -p results/endorspy
 OUT="results/endorspy/{sample}_endogenous_dna_mqc.json"
-rm -f "$OUT"
-if ! command -v endorS.py >/dev/null 2>&1; then
-  echo "[oxo-flow-eager] error: endorS.py is not on PATH (upstream ships it in bin/; add it to PATH or leave run_endor_spy=false)." >&2
+rm -f -- "$OUT"
+HELPER="$ROOT/scripts/endorS.py"
+if [ ! -s "$HELPER" ]; then
+  echo "[oxo-flow-eager] error: bundled endorS.py helper missing: $HELPER" >&2
   exit 1
 fi
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/eager-endorspy-{sample}.XXXXXX")
@@ -657,9 +667,79 @@ cleanup() {
   if [ "$rc" -ne 0 ]; then rm -f -- "$OUT"; fi
 }
 trap cleanup EXIT
+FILES=()
+for f in {input}; do
+  src="$(rootpath "$f")"
+  if [ ! -s "$src" ]; then
+    echo "[oxo-flow-eager] error: endorSpy flagstat input missing/empty: $src" >&2
+    exit 1
+  fi
+  FILES+=("$src")
+done
 (
   cd "$SCRATCH"
-  endorS.py -o json -n {sample} "$(rootpath "{input[0]}")"
+  python3 "$HELPER" -o json -n {sample} "${FILES[@]}"
+)
+GENERATED="$SCRATCH/{sample}_endogenous_dna_mqc.json"
+if [ ! -s "$GENERATED" ]; then
+  echo "[oxo-flow-eager] error: endorS.py produced no non-empty {sample}_endogenous_dna_mqc.json." >&2
+  exit 1
+fi
+cp "$GENERATED" "$OUT"
+test -s "$OUT"
+'''
+tags = ["qc", "stats"]
+
+[rules.resources]
+threads = 1
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "endor_spy_filtered"
+description = "Endogenous DNA estimate via endorS.py on pre- and post-filter flagstats (upstream endorSpy with run_bam_filtering=true)"
+when = "config.run_bam_filtering"
+input = [
+    "results/samtools/stats/{sample}_flagstat.stats",
+    "results/samtools/filtered_stats/{sample}_postfilterflagstat.stats",
+]
+output = ["results/endorspy/{sample}_endogenous_dna_mqc.json"]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/endorspy
+OUT="results/endorspy/{sample}_endogenous_dna_mqc.json"
+rm -f -- "$OUT"
+HELPER="$ROOT/scripts/endorS.py"
+if [ ! -s "$HELPER" ]; then
+  echo "[oxo-flow-eager] error: bundled endorS.py helper missing: $HELPER" >&2
+  exit 1
+fi
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/eager-endorspy-{sample}.XXXXXX")
+cleanup() {
+  rc=$?
+  rm -rf -- "$SCRATCH"
+  if [ "$rc" -ne 0 ]; then rm -f -- "$OUT"; fi
+}
+trap cleanup EXIT
+FILES=()
+for f in {input}; do
+  src="$(rootpath "$f")"
+  if [ ! -s "$src" ]; then
+    echo "[oxo-flow-eager] error: endorSpy flagstat input missing/empty: $src" >&2
+    exit 1
+  fi
+  FILES+=("$src")
+done
+(
+  cd "$SCRATCH"
+  python3 "$HELPER" -o json -n {sample} "${FILES[@]}"
 )
 GENERATED="$SCRATCH/{sample}_endogenous_dna_mqc.json"
 if [ ! -s "$GENERATED" ]; then
@@ -861,14 +941,10 @@ time_limit = "24h"
 name = "picard_addorreplacereadgroups"
 description = "picard AddOrReplaceReadGroups for MultiVCFAnalyzer input (upstream picard_addorreplacereadgroups)"
 when = "config.run_genotyping && config.genotyping_tool == 'ug' && config.run_multivcfanalyzer"
-input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
+input = ["results/genotyping_input/{sample}.bam"]
 output = ["results/genotyping/{sample}_rg.bam", "results/genotyping/{sample}_rg.bam.bai"]
 shell = '''
 set -euo pipefail
-if [ "{config.genotyping_source}" != "raw" ]; then
-  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
-  exit 1
-fi
 mkdir -p results/genotyping
 rm -f "results/genotyping/{sample}_rg.bam" "results/genotyping/{sample}_rg.bam.bai"
 picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m AddOrReplaceReadGroups I="{input[0]}" O="results/genotyping/{sample}_rg.bam" RGID=1 RGLB="{sample}_rg" RGPL=illumina RGPU=4410 RGSM="{sample}_rg" VALIDATION_STRINGENCY=LENIENT
@@ -893,16 +969,12 @@ name = "genotyping_ug"
 description = "GATK3 UnifiedGenotyper via gatk3 wrapper (upstream genotyping_ug)"
 when = "config.run_genotyping && config.genotyping_tool == 'ug' && !config.run_multivcfanalyzer"
 input = [
-    "results/deduplication/{sample}/{sample}_rmdup.bam",
+    "results/genotyping_input/{sample}.bam",
     "results/reference_genome/fasta_index/reference.dict",
 ]
 output = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
 shell = '''
 set -euo pipefail
-if [ "{config.genotyping_source}" != "raw" ]; then
-  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
-  exit 1
-fi
 mkdir -p results/genotyping
 cd results/genotyping
 rm -f {sample}.intervals {sample}.realign.bam {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
@@ -933,10 +1005,6 @@ input = [
 output = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
 shell = '''
 set -euo pipefail
-if [ "{config.genotyping_source}" != "raw" ]; then
-  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
-  exit 1
-fi
 mkdir -p results/genotyping
 cd results/genotyping
 rm -f {sample}.intervals {sample}.realign.bam {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
@@ -961,16 +1029,12 @@ name = "genotyping_hc"
 description = "GATK HaplotypeCaller genotyping (upstream genotyping_hc)"
 when = "config.run_genotyping && config.genotyping_tool == 'hc'"
 input = [
-    "results/deduplication/{sample}/{sample}_rmdup.bam",
+    "results/genotyping_input/{sample}.bam",
     "results/reference_genome/fasta_index/reference.dict",
 ]
 output = ["results/genotyping/{sample}.haplotypecaller.vcf.gz"]
 shell = '''
 set -euo pipefail
-if [ "{config.genotyping_source}" != "raw" ]; then
-  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
-  exit 1
-fi
 mkdir -p results/genotyping
 cd results/genotyping
 rm -f {sample}.haplotypecaller.vcf {sample}.haplotypecaller.vcf.gz
@@ -989,17 +1053,13 @@ name = "genotyping_freebayes"
 description = "freebayes genotyping (upstream genotyping_freebayes)"
 when = "config.run_genotyping && config.genotyping_tool == 'freebayes'"
 input = [
-    "results/deduplication/{sample}/{sample}_rmdup.bam",
+    "results/genotyping_input/{sample}.bam",
     "results/reference_genome/fasta_index/reference.fa",
     "results/reference_genome/fasta_index/reference.fa.fai",
 ]
 output = ["results/genotyping/{sample}.freebayes.vcf.gz"]
 shell = '''
 set -euo pipefail
-if [ "{config.genotyping_source}" != "raw" ]; then
-  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
-  exit 1
-fi
 mkdir -p results/genotyping
 cd results/genotyping
 rm -f {sample}.freebayes.vcf {sample}.freebayes.vcf.gz
@@ -1024,17 +1084,13 @@ time_limit = "24h"
 name = "genotyping_angsd"
 description = "ANGSD genotyping likelihoods (upstream genotyping_angsd)"
 when = "config.run_genotyping && config.genotyping_tool == 'angsd'"
-input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
+input = ["results/genotyping_input/{sample}.bam"]
 output = [
     "results/genotyping/{sample}.angsd.arg",
     "results/genotyping/{sample}.angsd.glf.gz",
 ]
 shell = '''
 set -euo pipefail
-if [ "{config.genotyping_source}" != "raw" ]; then
-  echo "[oxo-flow-eager] error: genotyping_source='{config.genotyping_source}' is not supported by this port (only genotyping_source=raw is wired; upstream trimmed/pmd/rescaled channels are not ported)." >&2
-  exit 1
-fi
 GLMODEL="{config.angsd_glmodel}"
 case "$GLMODEL" in
   samtools|1) GLMODEL_CODE=1 ;;
@@ -1263,9 +1319,37 @@ time_limit = "24h"
 # ------------------------------------------------------------------
 [[rules]]
 name = "sexdeterrmine_prep"
-description = "Stage the deduplicated BAM for Sex.DetERRmine (upstream sexdeterrmine_prep rename)"
-when = "config.run_sexdeterrmine"
+description = "Stage the deduplicated BAM for Sex.DetERRmine (upstream sexdeterrmine_prep rename; untrimmed/full-UDG path)"
+when = "config.run_sexdeterrmine && (!config.run_trim_bam || config.udg_type == 'full')"
 input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
+output = ["results/sexdeterrmine_prep/{sample}.bam"]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/sexdeterrmine_prep
+OUT="results/sexdeterrmine_prep/{sample}.bam"
+rm -f -- "$OUT"
+cp "$(rootpath "{input[0]}")" "$OUT"
+test -s "$OUT"
+'''
+tags = ["stats", "sex"]
+
+[rules.resources]
+threads = 1
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "sexdeterrmine_prep_trimmed"
+description = "Stage the trimmed BAM for Sex.DetERRmine (upstream sexdeterrmine_prep on the bamutils channel when run_trim_bam=true, udg_type none/half)"
+when = "config.run_sexdeterrmine && config.run_trim_bam && config.udg_type != 'full'"
+input = ["results/trimmed_bam/{sample}_udg{config.udg_type}.trimmed.bam"]
 output = ["results/sexdeterrmine_prep/{sample}.bam"]
 shell = '''
 set -euo pipefail

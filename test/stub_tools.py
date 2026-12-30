@@ -186,7 +186,24 @@ def do_samtools(args):
         else:
             sys.stdout.write(data)
     elif sub == "flagstat":
-        print(f"FLAGSTAT|{rest[-1]}|0 + 0 in total")
+        bam = rest[-1]
+        if stub_env("STUB_FLAGSTAT_BAD") == "1":
+            print("not a samtools flagstat report")
+            return
+        if "filtered" in bam:
+            print("50 + 0 in total (QC-passed reads + QC-failed reads)")
+            print("0 + 0 secondary")
+            print("0 + 0 supplementary")
+            print("0 + 0 duplicates")
+            print("30 + 0 mapped (60.00% : N/A)")
+            print("20 + 0 unmapped")
+        else:
+            print("100 + 0 in total (QC-passed reads + QC-failed reads)")
+            print("0 + 0 secondary")
+            print("0 + 0 supplementary")
+            print("0 + 0 duplicates")
+            print("60 + 0 mapped (60.00% : N/A)")
+            print("40 + 0 unmapped")
     elif sub == "view":
         if "-H" in rest:
             print("@HD\tVN:1.6\tSO:coordinate")
@@ -570,17 +587,6 @@ def do_multiqc(args):
     write("multiqc_plots/plot.png", "MULTIQC_PLOT\n")
 
 
-def do_extract_map_reads(args):
-    bam = args[0]
-    fq1 = args[1]
-    fq2 = opt_value(args, ["-rev"])
-    of = opt_value(args, ["-of"])
-    orv = opt_value(args, ["-or"])
-    mode = opt_value(args, ["-m"])
-    write(of, f"HOSTREMOVED_FWD|{bam}|{fq1}|{mode}\n")
-    write(orv, f"HOSTREMOVED_REV|{bam}|{fq2}|{mode}\n")
-
-
 def do_pileupcaller(args):
     snp = opt_value(args, ["-f"])
     if snp and not Path(snp).exists():
@@ -800,22 +806,6 @@ def do_contamination(args):
     print("Method2  new_llh a:0 b:0.05 c:0.06 d:0.07 e:0.08", file=sys.stderr)
 
 
-def do_endors(args):
-    name = opt_value(args, ["-n"]) or "sample"
-    pos = positional(args, {"-o", "-n"})
-    stats = pos[0] if pos else "?"
-    if stats != "?" and not Path(stats).exists():
-        print(f"stub endorS.py: stats missing {stats}", file=sys.stderr)
-        sys.exit(1)
-    mode = stub_env("STUB_ENDOR_MODE") or "ok"
-    if mode == "zero":
-        return
-    write(
-        f"{name}_endogenous_dna_mqc.json",
-        json.dumps({"id": "endorSpy", "name": name, "stats": stats}) + "\n",
-    )
-
-
 def do_bam(args):
     if not args or args[0] != "trimBam":
         print(f"stub bam: unsupported args {args}", file=sys.stderr)
@@ -1022,7 +1012,6 @@ HANDLERS = {
     "damageprofiler": do_damageprofiler,
     "qualimap": do_qualimap,
     "multiqc": do_multiqc,
-    "extract_map_reads.py": do_extract_map_reads,
     "pileupCaller": do_pileupcaller,
     "eigenstrat_snp_coverage": do_eigenstrat,
     "bgzip": do_bgzip,
@@ -1035,7 +1024,6 @@ HANDLERS = {
     "bcftools": do_bcftools,
     "mtnucratio": do_mtnucratio,
     "contamination": do_contamination,
-    "endorS.py": do_endors,
     "bam": do_bam,
     "bedtools": do_bedtools,
     "bbduk.sh": do_bbduk,
