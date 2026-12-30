@@ -98,6 +98,14 @@ def opt_value(args, names):
     return None
 
 
+def require_bai(path, tool):
+    """Fail like real indexed-BAM consumers when the adjacent .bai is absent."""
+    bai = Path(str(path) + ".bai")
+    if not bai.exists() or bai.stat().st_size == 0:
+        print(f"stub {tool}: BAM index missing/empty {bai}", file=sys.stderr)
+        sys.exit(1)
+
+
 def write(path, text):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -300,6 +308,7 @@ def do_samtools(args):
                 print(f"stub samtools mpileup: positional input is not a valid BAM: {b}",
                       file=sys.stderr)
                 sys.exit(1)
+            require_bai(b, "samtools mpileup")
         print("MPILEUP|ref=" + ref + "|bams=" + ",".join(bams) + "|" + " ".join(rest))
     else:
         print(f"stub samtools: unsupported subcommand {sub}", file=sys.stderr)
@@ -324,6 +333,8 @@ def do_picard(args):
         if inp and not Path(inp).exists():
             print(f"stub picard AddOrReplaceReadGroups: input missing {inp}", file=sys.stderr)
             sys.exit(1)
+        if inp:
+            require_bai(inp, "picard AddOrReplaceReadGroups")
         write(out, f"ADDORREPLACEREADGROUPS|{inp}|{' '.join(args)}\n")
     else:
         print("stub picard: unsupported subcommand", file=sys.stderr)
@@ -649,9 +660,11 @@ def do_gatk3(args):
 def do_gatk(args):
     out = opt_value(args, ["-O"])
     inp = opt_value(args, ["-I"])
-    if "HaplotypeCaller" in args and inp and not Path(inp).exists():
-        print(f"stub gatk: input missing {inp}", file=sys.stderr)
-        sys.exit(1)
+    if "HaplotypeCaller" in args and inp:
+        if not Path(inp).exists():
+            print(f"stub gatk: input missing {inp}", file=sys.stderr)
+            sys.exit(1)
+        require_bai(inp, "gatk HaplotypeCaller")
     write(out, f"VCF|HC|{inp}|{' '.join(args)}\n")
 
 
@@ -665,6 +678,8 @@ def do_freebayes(args):
     if bam and not Path(bam).exists():
         print(f"stub freebayes: input missing {bam}", file=sys.stderr)
         sys.exit(1)
+    if bam:
+        require_bai(bam, "freebayes")
     print(f"VCF|FREEBAYES|{bam}|ref={ref}|{' '.join(args)}")
 
 
@@ -676,6 +691,7 @@ def do_angsd(args):
         if not bam or not Path(bam).exists():
             print(f"stub angsd counts: BAM missing {bam}", file=sys.stderr)
             sys.exit(1)
+        require_bai(bam, "angsd counts")
         if "1" not in args or "-doCounts" not in args or "-iCounts" not in args:
             print(f"stub angsd counts: expected -doCounts 1 -iCounts 1: {args}", file=sys.stderr)
             sys.exit(1)
@@ -686,9 +702,15 @@ def do_angsd(args):
         print(f"stub angsd: bam filelist missing {bamfile}", file=sys.stderr)
         sys.exit(1)
     bamlist = Path(bamfile).read_text()
-    if not bamlist.strip():
+    bans = [line.strip() for line in bamlist.splitlines() if line.strip()]
+    if not bans:
         print(f"stub angsd: empty bam filelist {bamfile}", file=sys.stderr)
         sys.exit(1)
+    for bam in bans:
+        if not Path(bam).exists():
+            print(f"stub angsd: BAM in filelist missing {bam}", file=sys.stderr)
+            sys.exit(1)
+        require_bai(bam, "angsd")
     write(f"{out}.arg", f"ANGSD_ARG|{out}|filelist={bamfile}|{bamlist.strip()}|{' '.join(args)}\n")
     write_gz(f"{out}.glf.gz", f"ANGSD_GLF|{out}|filelist={bamfile}\n")
 

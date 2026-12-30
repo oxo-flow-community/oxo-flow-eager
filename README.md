@@ -550,7 +550,10 @@ Documented limitations and deviations:
 - **Genotyping input staging:** upstream passes the selected BAM path directly
   into the genotyping processes; the port stages it as a hard link (copy
   fallback) at the canonical declared path `results/genotyping_input/{sample}.bam`
-  so every genotyping tool consumes the same path. Upstream 2.5.3 routes both
+  together with its adjacent `.bam.bai` index (hard-linked/copied from the
+  source BAM's index, with a `samtools index` fallback that honors
+  `large_ref`), so every genotyping tool and indexed-BAM consumer uses the
+  same canonical pair. Upstream 2.5.3 routes both
   `raw` and `trimmed` through the bamutils channel, so with `run_trim_bam=true`
   and `udg_type` none/half the trimmed BAM is genotyped even when
   `genotyping_source=raw`; `udg_type=full` leaves it untrimmed. The port

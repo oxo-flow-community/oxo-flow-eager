@@ -129,10 +129,22 @@ def static_tests():
        and 'results/samtools/filtered_stats/{sample}_postfilterflagstat.stats'
        in rule_block(rules, "endor_spy_filtered"),
        "endor_spy_filtered must pass pre and post flagstats through {input}")
+    for name in ("endor_spy", "endor_spy_filtered"):
+        shell = rule_shell(rules, name)
+        ok('endogenous_dna_post' in shell and 'sys.argv[2]' in shell
+           and 'json.load' in shell,
+           f"{name}: must validate endorS JSON contains endogenous_dna_post for filtered inputs")
     ok('results/endorspy/${s}_endogenous_dna_mqc.json' in main
        and 'run_endor_spy' not in main
        and 'for s in $SAMPLES; do\n  stage_file endorspy' in main,
        "MultiQC must stage endorspy JSON unconditionally")
+    hshell = rule_shell(rules, "hostremoval_input_fastq")
+    ok('mktemp -d' in hshell and 'trap cleanup EXIT' in hshell
+       and 'TMP_FWD' in hshell and 'TMP_REV' in hshell
+       and 'if [ ! -s "$TMP_FWD" ] || [ ! -s "$TMP_REV" ]' in hshell
+       and 'test -s "$OUT_FWD"' in hshell and 'test -s "$OUT_REV"' in hshell
+       and 'if [ "$rc" -ne 0 ]; then rm -f -- "$OUT_FWD" "$OUT_REV"; fi' in hshell,
+       "hostremoval must stage in per-sample scratch, validate, and fail closed")
 
     # Trim consumers use trimmed BAM only for none/half with run_trim_bam.
     for name, path in [
@@ -165,26 +177,57 @@ def static_tests():
                 "unsupported genotyping_source"):
         ok(msg in inv, f"invalid-source guard message missing: {msg}")
 
-    # Every genotyping tool consumes the canonical genotyping_input BAM.
+    # Every genotyping tool consumes the canonical genotyping_input BAM and
+    # its staged index; producers stage both and have an index fallback.
     canon = "results/genotyping_input/{sample}.bam"
+    canon_bai = "results/genotyping_input/{sample}.bam.bai"
+    inv_block = rule_block(main, "genotyping_input_invalid")
+    ok(canon in inv_block and canon_bai in inv_block,
+       "genotyping_input_invalid must declare the canonical BAM/BAI pair so "
+       "consumer planning resolves the failing producer in invalid configs")
+    for name in ("genotyping_input_rmdup", "genotyping_input_trimmed",
+                 "genotyping_input_pmd", "genotyping_input_rescaled"):
+        block = rule_block(main, name)
+        ok(canon in block and canon_bai in block
+           and "SRC_BAI" in block and "samtools index" in block
+           and 'config.large_ref' in block and 'test -s "$OUT.bai"' in block,
+           f"{name}: must declare and stage the canonical BAI with large_ref fallback")
     for name in ("genotyping_pileupcaller", "genotyping_pileupcaller_single",
                  "picard_addorreplacereadgroups", "genotyping_ug",
                  "genotyping_hc", "genotyping_freebayes", "genotyping_angsd"):
         text = main if name in main else rules
         block = rule_block(text, name)
         ok(canon in block, f"{name}: must consume canonical {canon}")
+        ok(canon_bai in block, f"{name}: must consume canonical {canon_bai}")
         ok("deduplication/{sample}/{sample}_rmdup.bam" not in block,
            f"{name}: must not consume rmdup BAM directly")
     ug_rg = rule_block(rules, "genotyping_ug_rg")
-    ok("results/genotyping/{sample}_rg.bam" in ug_rg,
-       "genotyping_ug_rg must still consume picard RG BAM")
+    ok("results/genotyping/{sample}_rg.bam" in ug_rg
+       and "results/genotyping/{sample}_rg.bam.bai" in ug_rg,
+       "genotyping_ug_rg must consume picard RG BAM and its index")
 
     total_rules = len(re.findall(r"^\[\[rules\]\]", main + "\n" + rules, re.M))
     ok(meta.get("rule_count") == total_rules == 85,
        f"metadata rule_count ({meta.get('rule_count')}) != parsed rules ({total_rules})")
+    parsed_rule_names = []
+    for text in (main, rules):
+        for block in text.split("[[rules]]")[1:]:
+            m = re.search(r'^name\s*=\s*"([^"]+)"', block, re.M)
+            if m:
+                parsed_rule_names.append(m.group(1))
+    scope = meta.get("scope", [])
+    ok(len(parsed_rule_names) == total_rules and len(scope) == total_rules
+       and set(scope) == set(parsed_rule_names)
+       and len(set(scope)) == len(scope),
+       f"metadata scope differs from parsed rule names: "
+       f"missing={sorted(set(parsed_rule_names) - set(scope))}, "
+       f"extra={sorted(set(scope) - set(parsed_rule_names))}")
     ok("endogenous dna" in meta.get("description", "").lower()
        and "endorSpy" in meta.get("description", ""),
        "metadata description must mention unconditional endorSpy")
+    workflow_desc = main.split("[workflow]", 1)[1].split("[config]", 1)[0]
+    ok("unconditional endorSpy" in workflow_desc,
+       "workflow description must mention unconditional endorSpy")
     ok("All 171 `[config]` keys" in readme,
        "README must document the 171-key config table")
     ok("Transactional" not in notice and "MIT" in notice,
@@ -339,7 +382,10 @@ def endor_spy_tests(sb):
        "run_bam_filtering=true must select endor_spy_filtered only")
 
     sb.clean()
+    endor_tmp = sb.path("tmp-endor")
+    endor_tmp.mkdir(parents=True, exist_ok=True)
     res, _ = sb.run("run_bam_filtering=true", target="endor_spy_filtered_cohort_S1",
+                    env_extra={"TMPDIR": str(endor_tmp)},
                     label="endor_spy_filtered executed")
     if res.returncode == 0:
         out = sb.path("results/endorspy/S1_endogenous_dna_mqc.json")
@@ -352,8 +398,24 @@ def endor_spy_tests(sb):
         ok(data.get("pconfig", {}).get("endogenous_dna_post", {}).get("title")
            == "Endogenous DNA Post (%)",
            f"endor_spy_filtered post pconfig missing/wrong: {data.get('pconfig')}")
+        ok(not list(endor_tmp.glob("eager-endorspy-S1.*")),
+           "endor_spy_filtered must clean its per-sample scratch directory")
 
-    # Missing bundled helper fails closed with a clear error and no output.
+    # MultiQC must stage the filtered endorSpy JSON and post statistic.
+    sb.clean()
+    res, _ = sb.run("run_bam_filtering=true", target="multiqc",
+                    label="multiqc filtered endorspy")
+    if res.returncode == 0:
+        staged = sb.path("results/multiqc/endorspy/S1_endogenous_dna_mqc.json")
+        ok(staged.exists(),
+           "filtered MultiQC must stage endorspy JSON")
+        if staged.exists():
+            sdata = json.loads(staged.read_text())
+            ok(sdata.get("data", {}).get("S1", {}).get("endogenous_dna_post") == 30.0,
+               f"filtered MultiQC staged endorspy post statistic wrong: {sdata}")
+
+    # Missing bundled helper fails closed with a clear error and no output
+    # for both default and filtered endorSpy rules.
     sb.clean()
     helper = sb.path("scripts/endorS.py")
     bak = helper.with_name("endorS.py.bak")
@@ -365,6 +427,13 @@ def endor_spy_tests(sb):
            "endor_spy must fail with a clear message when bundled helper is missing")
         ok(not sb.path("results/endorspy/S1_endogenous_dna_mqc.json").exists(),
            "endor_spy missing helper must not publish a declared output")
+        res, _ = sb.run("run_bam_filtering=true",
+                        target="endor_spy_filtered_cohort_S1", expect=1,
+                        label="endor_spy_filtered missing helper")
+        ok("bundled endorS.py helper missing" in res.stdout,
+           "endor_spy_filtered must fail with a clear message when helper is missing")
+        ok(not sb.path("results/endorspy/S1_endogenous_dna_mqc.json").exists(),
+           "endor_spy_filtered missing helper must not publish a declared output")
     finally:
         bak.rename(helper)
 
@@ -409,6 +478,23 @@ def endor_spy_tests(sb):
         ok(rc == 0 and sample.get("endogenous_dna") == 60.0
            and sample.get("endogenous_dna_post") == 30.0,
            f"direct endor_spy_filtered shell positive control failed: rc={rc} out={out[-800:]}")
+        ok(not list((root / "tmp").glob("eager-endorspy-S1.*")),
+           "direct endor_spy_filtered positive run must clean scratch")
+
+        # Malformed post-filter flagstat: vendored endorS.py falls back to a
+        # single-file rc0 JSON; the filtered rule must reject it and clean
+        # any stale declared output and scratch.
+        (root / post).write_text("garbage post flagstat\n")
+        stale = root / "results/endorspy/S1_endogenous_dna_mqc.json"
+        stale.write_text('{"STALE": true}\n')
+        rc_bad_post, out_bad_post, outp_bad_post, _ = run_bash(shell)
+        ok(rc_bad_post != 0 and not outp_bad_post.exists()
+           and not list((root / "tmp").glob("eager-endorspy-S1.*")),
+           f"endor_spy_filtered must fail closed on malformed post flagstat: "
+           f"rc={rc_bad_post} out={out_bad_post[-500:]}")
+        (root / post).write_text(
+            "50 + 0 in total\n0 + 0 secondary\n0 + 0 supplementary\n"
+            "0 + 0 duplicates\n30 + 0 mapped (60.00% : N/A)\n20 + 0 unmapped\n")
 
         # Mutation 1: omit the post-filter flagstat from the input loop.
         # Strip the post path from the input list by bypassing {input}.
@@ -431,6 +517,7 @@ def endor_spy_tests(sb):
 
         mutant = shell.replace("set -euo pipefail", "set +e", 1)
         mutant = re.sub(r'if \[ ! -s "\$GENERATED" \]; then', "if false; then", mutant)
+        mutant = mutant.replace('if [ "${#FILES[@]}" -gt 1 ]; then', "if false; then")
         mutant = mutant.replace('test -s "$OUT"', "true")
         rc_mut, _, outp_mut, _ = run_bash(mutant)
         guard_accepts = (rc_mut == 0 and outp_mut.exists() and outp_mut.stat().st_size > 0)
@@ -516,6 +603,20 @@ def hostremoval_tests(sb):
                     label="hostremoval pysam failure")
     ok(not fwd.exists() and not rev.exists(),
        "hostremoval helper failure must fail closed without stale declared outputs")
+
+    # Post-write helper failure: forward FASTQ is already written in scratch
+    # before the reverse FastxFile open fails. Scratch staging + cleanup trap
+    # must remove stale/partial declared outputs.
+    sb.clean()
+    fwd.parent.mkdir(parents=True, exist_ok=True)
+    fwd.write_text("STALE")
+    rev.write_text("STALE")
+    res, _ = sb.run("hostremoval_input_fastq=true",
+                    target="hostremoval_input_fastq_cohort_S1", expect=1,
+                    env_extra={"EAGER_FAKE_FASTX_FAIL_SECOND": "1"},
+                    label="hostremoval post-write helper failure")
+    ok(not fwd.exists() and not rev.exists(),
+       "hostremoval post-write helper failure must clean stale/partial outputs")
 
 
 # ---------------------------------------------------------------------------
@@ -642,6 +743,14 @@ def genotyping_source_tests(sb):
         return sb.run(*(base + list(overrides)),
                       target="genotyping_freebayes_cohort_S1", label=label)
 
+    def check_bai(src_rel, label):
+        gi_bai = sb.path("results/genotyping_input/S1.bam.bai")
+        src_bai = sb.path(src_rel)
+        ok(gi_bai.exists() and gi_bai.stat().st_size > 0
+           and src_bai.exists()
+           and gi_bai.read_bytes() == src_bai.read_bytes(),
+           f"{label}: canonical genotyping_input BAI missing/not staged from {src_rel}")
+
     # raw + no trim -> rmdup BAM (hardlinked/copied canonical path).
     res, calls = run_geno([], "genotype raw default")
     if res.returncode == 0:
@@ -650,6 +759,7 @@ def genotyping_source_tests(sb):
         ok(gi.exists() and rmdup.exists() and gi.read_bytes() == rmdup.read_bytes()
            and "MARKDUP" in tb.read_text_any(gi),
            "genotyping_source=raw without trim must stage the rmdup BAM")
+        check_bai("results/deduplication/S1/S1_rmdup.bam.bai", "genotyping_source=raw")
         fb = tb.calls_of(calls, "freebayes")
         ok(fb and "results/genotyping_input/S1.bam" in " ".join(fb[0]["args"]),
            f"freebayes must consume canonical genotyping_input BAM: {tb.flattened(fb)}")
@@ -665,6 +775,8 @@ def genotyping_source_tests(sb):
            and gi.read_bytes() == trimmed.read_bytes()
            and "BAMTRIM" in tb.read_text_any(gi),
            "genotyping_source=raw with run_trim_bam=true must stage the trimmed BAM")
+        check_bai("results/trimmed_bam/S1_udgnone.trimmed.bam.bai",
+                  "genotyping_source=raw+trim")
         ok(tb.calls_of(calls, "bam"), "genotyping raw+trim must execute bam_trim")
         fb = tb.calls_of(calls, "freebayes")
         ok(fb and "results/genotyping_input/S1.bam" in " ".join(fb[0]["args"]),
@@ -679,6 +791,8 @@ def genotyping_source_tests(sb):
         ok(gi.exists() and rmdup.exists() and gi.read_bytes() == rmdup.read_bytes()
            and not tb.calls_of(calls, "bam"),
            "genotyping raw+trim+udg_type=full must stage rmdup BAM without trimming")
+        check_bai("results/deduplication/S1/S1_rmdup.bam.bai",
+                  "genotyping_source=raw+trim+full")
 
     # explicit genotyping_source=trimmed + run_trim_bam=true -> trimmed.
     res, calls = run_geno(["genotyping_source=trimmed", "run_trim_bam=true"],
@@ -690,6 +804,24 @@ def genotyping_source_tests(sb):
            and gi.read_bytes() == trimmed.read_bytes()
            and "BAMTRIM" in tb.read_text_any(gi),
            "genotyping_source=trimmed must stage the trimmed BAM")
+        check_bai("results/trimmed_bam/S1_udgnone.trimmed.bam.bai",
+                  "genotyping_source=trimmed")
+
+    # explicit genotyping_source=trimmed + run_trim_bam=true + udg_type=full:
+    # upstream never trims full-UDG libraries, so the deduplicated BAM is
+    # selected even though the requested source is trimmed.
+    res, calls = run_geno(
+        ["genotyping_source=trimmed", "run_trim_bam=true", "udg_type=full"],
+        "genotype source trimmed + full udg",
+    )
+    if res.returncode == 0:
+        gi = sb.path("results/genotyping_input/S1.bam")
+        rmdup = sb.path("results/deduplication/S1/S1_rmdup.bam")
+        ok(gi.exists() and rmdup.exists() and gi.read_bytes() == rmdup.read_bytes()
+           and not tb.calls_of(calls, "bam"),
+           "genotyping_source=trimmed+trim+udg_type=full must stage rmdup BAM")
+        check_bai("results/deduplication/S1/S1_rmdup.bam.bai",
+                  "genotyping_source=trimmed+trim+full")
 
     # pmd source with pmdtools producer.
     res, calls = run_geno(
@@ -703,6 +835,7 @@ def genotyping_source_tests(sb):
         ok(pmd.exists() and gi.exists() and gi.read_bytes() == pmd.read_bytes()
            and "PMDTOOLS" in tb.read_text_any(gi),
            "genotyping_source=pmd must stage the pmdtools BAM")
+        check_bai("results/pmdtools/S1.pmd.bam.bai", "genotyping_source=pmd")
         ok(tb.calls_of(calls, "pmdtools"), "genotyping pmd must execute pmdtools")
         fb = tb.calls_of(calls, "freebayes")
         ok(fb and "results/genotyping_input/S1.bam" in " ".join(fb[0]["args"]),
@@ -729,6 +862,8 @@ def genotyping_source_tests(sb):
         ok(resc.exists() and gi.exists() and gi.read_bytes() == resc.read_bytes()
            and "MAPDAMAGE_RESCALED" in tb.read_text_any(gi),
            "genotyping_source=rescaled must stage the mapDamage rescaled BAM")
+        check_bai("results/damage_rescaling/S1_rmdup_rescaled.bam.bai",
+                  "genotyping_source=rescaled")
         ok(tb.calls_of(calls, "mapDamage"), "genotyping rescaled must execute mapDamage")
         fb = tb.calls_of(calls, "freebayes")
         ok(fb and "results/genotyping_input/S1.bam" in " ".join(fb[0]["args"]),
@@ -757,6 +892,100 @@ def genotyping_source_tests(sb):
        "invalid genotyping_source must prevent genotyping tools from running")
 
 
+# ---------------------------------------------------------------------------
+# Canonical genotyping BAI consumers and staging fallback
+# ---------------------------------------------------------------------------
+def genotyping_bai_consumer_tests(sb):
+    print("== executed canonical genotyping BAI: HC/ANGSD/freebayes/pileupcaller/picard ==")
+    cases = [
+        ("genotyping_hc",
+         ["run_genotyping=true", "genotyping_tool=hc"],
+         "genotyping_hc_cohort_S1", "gatk"),
+        ("genotyping_angsd",
+         ["run_genotyping=true", "genotyping_tool=angsd"],
+         "genotyping_angsd_cohort_S1", "angsd"),
+        ("genotyping_freebayes",
+         ["run_genotyping=true", "genotyping_tool=freebayes"],
+         "genotyping_freebayes_cohort_S1", "freebayes"),
+        ("picard_addorreplacereadgroups",
+         ["run_genotyping=true", "genotyping_tool=ug",
+          "run_multivcfanalyzer=true"],
+         "picard_addorreplacereadgroups_cohort_S1", "picard"),
+        ("genotyping_pileupcaller",
+         ["run_genotyping=true", "genotyping_tool=pileupcaller",
+          "pileupcaller_bedfile=pileup.bed", "pileupcaller_snpfile=pileup.snp"],
+         "genotyping_pileupcaller", "samtools"),
+    ]
+    for name, opts, target, tool in cases:
+        sb.clean()
+        res, calls = sb.run(*opts, target=target, label=f"BAI consumer {name}")
+        if res.returncode == 0:
+            gi_bai = sb.path("results/genotyping_input/S1.bam.bai")
+            src_bai = sb.path("results/deduplication/S1/S1_rmdup.bam.bai")
+            ok(gi_bai.exists() and gi_bai.stat().st_size > 0
+               and src_bai.exists()
+               and gi_bai.read_bytes() == src_bai.read_bytes(),
+               f"{name}: canonical genotyping_input BAI missing/not staged")
+            if name == "genotyping_pileupcaller":
+                used = any(c.get("args", [])[:1] == ["mpileup"]
+                           for c in tb.calls_of(calls, "samtools"))
+            elif name == "picard_addorreplacereadgroups":
+                used = any("AddOrReplaceReadGroups" in c.get("args", [])
+                           for c in tb.calls_of(calls, "picard"))
+            else:
+                used = bool(tb.calls_of(calls, tool))
+            ok(used, f"{name}: expected {tool} to execute against indexed canonical BAM")
+
+
+def bai_fallback_tests(sb):
+    print("== executed canonical genotyping BAI fallback: samtools index / large_ref ==")
+    main = (REPO / "main.oxoflow").read_text(encoding="utf-8")
+    shell = rule_shell(main, "genotyping_input_rmdup")
+    root = Path(tempfile.mkdtemp(prefix="eager-bai-fallback-"))
+    try:
+        src = root / "results/deduplication/S1/S1_rmdup.bam"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("BAM\n")
+        for large in ("false", "true"):
+            out = root / "results/genotyping_input/S1.bam"
+            bai = root / "results/genotyping_input/S1.bam.bai"
+            bai.parent.mkdir(parents=True, exist_ok=True)
+            for p in (out, bai):
+                if p.exists():
+                    p.unlink()
+            out.write_text("STALE")
+            bai.write_text("STALE")
+            # Recreate the source after unlinking the previous iteration's
+            # hardlink so out.write_text() above cannot mutate src.
+            src.write_text("BAM\n")
+            log = root / f"stub-{large}.jsonl"
+            env = sb.env(None)
+            env["STUB_LOG"] = str(log)
+            tpl = (shell.replace("{sample}", "S1")
+                        .replace("{input[0]}", "results/deduplication/S1/S1_rmdup.bam")
+                        .replace("{input}", "results/deduplication/S1/S1_rmdup.bam")
+                        .replace("{config.large_ref}", large))
+            proc = subprocess.run(
+                ["bash", "-c", tpl], cwd=str(root), env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                universal_newlines=True, timeout=120)
+            calls = []
+            if log.exists():
+                calls = [json.loads(line) for line in
+                         log.read_text(encoding="utf-8").splitlines() if line.strip()]
+            idx = [c for c in calls if c.get("tool") == "samtools"
+                   and c.get("args", [])[:1] == ["index"]]
+            ok(proc.returncode == 0 and out.exists()
+               and out.read_text() == "BAM\n"
+               and bai.exists() and bai.stat().st_size > 0
+               and len(idx) == 1
+               and (("-c" in idx[0]["args"]) == (large == "true")),
+               f"genotyping_input BAI fallback large_ref={large} wrong: "
+               f"rc={proc.returncode} calls={calls} out={proc.stdout[-500:]}")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--engine", default=os.environ.get("OXO", "oxo-flow"))
@@ -772,6 +1001,8 @@ def main():
         hostremoval_tests(sb)
         trim_routing_tests(sb)
         genotyping_source_tests(sb)
+        genotyping_bai_consumer_tests(sb)
+        bai_fallback_tests(sb)
     finally:
         sb.close()
         shutil.rmtree(stubbin, ignore_errors=True)

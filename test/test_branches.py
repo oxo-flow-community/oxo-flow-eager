@@ -1702,6 +1702,8 @@ def config_value_guards(sb):
            f"pileupcaller must never pass reference.fa/.fai as BAM positionals: {pos}")
         ok(has_call(calls, "samtools", "quickcheck", "genotyping_input/S1.bam"),
            "pileupcaller must quickcheck BAM inputs before mpileup")
+        ok(sb.path("results/genotyping_input/S1.bam.bai").exists(),
+           "pileupcaller must have canonical genotyping_input BAM index staged")
         ok(sb.path("results/genotyping/double_eigenstrat_coverage_mqc.json").exists(),
            "parse_snp_cov.py output missing")
 
@@ -1883,6 +1885,9 @@ def genotyping_branches_executed(sb):
         pf = [c for c in calls_of(calls, "picard")
               if "AddOrReplaceReadGroups" in c["args"]]
         ok(len(pf) == 2, f"picard AddOrReplaceReadGroups call count {len(pf)}")
+        for s in ("S1", "S2"):
+            ok(sb.path(f"results/genotyping_input/{s}.bam.bai").exists(),
+               f"picard AddOrReplaceReadGroups {s}: canonical genotyping BAI missing")
         g3 = calls_of(calls, "gatk3")
         for s in ("S1", "S2"):
             ok(any(f"{s}_rg.bam" in " ".join(c["args"]) for c in g3),
@@ -1909,6 +1914,8 @@ def genotyping_branches_executed(sb):
         ok(not sb.path("results/genotyping/S1.bam.filelist").exists()
            and not sb.path("results/genotyping/bam.filelist").exists(),
            "angsd must not leave an undeclared/shared filelist in results/genotyping")
+        ok(sb.path("results/genotyping_input/S1.bam.bai").exists(),
+           "angsd branching must use canonical genotyping_input BAM index")
         ak = calls_of(calls, "angsd")
         bamarg = ak[0]["args"][ak[0]["args"].index("-bam") + 1] if ak and "-bam" in ak[0]["args"] else ""
         ok(len(ak) == 1 and ak[0]["cwd"].endswith("results/genotyping")
@@ -1964,6 +1971,8 @@ def genotyping_branches_executed(sb):
             f"genotyping_hc upstream default must pass --emit-ref-confidence GVCF: {hc_args}",
         )
         ok(bool(calls_of(calls, "bgzip")), "bgzip not invoked by genotyping_hc")
+        ok(sb.path("results/genotyping_input/S1.bam.bai").exists(),
+           "genotyping_hc must use canonical genotyping_input BAM index")
 
     # genotyping_freebayes output path/content
     sb.clean()
@@ -1981,6 +1990,8 @@ def genotyping_branches_executed(sb):
             and "-g" not in fb_args,
             f"genotyping_freebayes upstream defaults must be p=2 C=1 g=0: {fb_args}",
         )
+        ok(sb.path("results/genotyping_input/S1.bam.bai").exists(),
+           "genotyping_freebayes must use canonical genotyping_input BAM index")
 
 
 def post_ar_and_filter_executed(sb):
@@ -2167,13 +2178,22 @@ def post_ar_and_filter_executed(sb):
         universal_newlines=True)
     ok(bad_mp.returncode != 0,
        "samtools mpileup stub must reject reference.fa/.fai as positional inputs")
+    (mp_dir / "S1.bam.bai").write_text("FAKE_BAI\n")
     good_mp = subprocess.run(
         [str(sb.stubbin / "samtools"), "mpileup", "-B", "--ignore-RG", "-q", "30", "-Q", "30",
          "-f", "reference.fa", "S1.bam"],
         cwd=mp_dir, env=sb.env(None), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         universal_newlines=True)
     ok(good_mp.returncode == 0 and "bams=S1.bam" in good_mp.stdout,
-       f"samtools mpileup stub must accept BAM-only positional input: {good_mp.stdout} {good_mp.stderr}")
+       f"samtools mpileup stub must accept indexed BAM positional input: {good_mp.stdout} {good_mp.stderr}")
+    (mp_dir / "S1.bam.bai").unlink()
+    no_bai_mp = subprocess.run(
+        [str(sb.stubbin / "samtools"), "mpileup", "-B", "--ignore-RG", "-q", "30", "-Q", "30",
+         "-f", "reference.fa", "S1.bam"],
+        cwd=mp_dir, env=sb.env(None), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True)
+    ok(no_bai_mp.returncode != 0,
+       "samtools mpileup stub must reject an unindexed BAM")
 
     # lanemerge route also fails fast on single_end=true
     sb.clean()

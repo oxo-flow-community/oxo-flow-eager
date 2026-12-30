@@ -519,16 +519,35 @@ rootpath() {
   esac
 }
 mkdir -p results/hostremoved_fastq
-rm -f results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz
+OUT_FWD="results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz"
+OUT_REV="results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz"
+rm -f -- "$OUT_FWD" "$OUT_REV"
 HELPER="$ROOT/scripts/extract_map_reads.py"
 if [ ! -s "$HELPER" ]; then
   echo "[oxo-flow-eager] error: bundled extract_map_reads.py helper missing: $HELPER" >&2
   exit 1
 fi
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/eager-hostremoval-{sample}.XXXXXX")
+cleanup() {
+  rc=$?
+  rm -rf -- "$SCRATCH"
+  if [ "$rc" -ne 0 ]; then rm -f -- "$OUT_FWD" "$OUT_REV"; fi
+}
+trap cleanup EXIT
 samtools index "$(rootpath "{input[0]}")"
 MERGED=""
 if [ "{config.skip_collapse}" != "true" ]; then MERGED="-merged"; fi
-python3 "$HELPER" "$(rootpath "{input[0]}")" "$(rootpath "{input[1]}")" -rev "$(rootpath "{input[2]}")" -m {config.hostremoval_mode} $MERGED -of "results/hostremoved_fastq/{sample}.mapped.hostremoved.fwd.fq.gz" -or "results/hostremoved_fastq/{sample}.mapped.hostremoved.rev.fq.gz" -t {threads}
+TMP_FWD="$SCRATCH/forward.fq.gz"
+TMP_REV="$SCRATCH/reverse.fq.gz"
+python3 "$HELPER" "$(rootpath "{input[0]}")" "$(rootpath "{input[1]}")" -rev "$(rootpath "{input[2]}")" -m {config.hostremoval_mode} $MERGED -of "$TMP_FWD" -or "$TMP_REV" -t {threads}
+if [ ! -s "$TMP_FWD" ] || [ ! -s "$TMP_REV" ]; then
+  echo "[oxo-flow-eager] error: extract_map_reads.py produced no non-empty forward/reverse FASTQ outputs." >&2
+  exit 1
+fi
+mv -- "$TMP_FWD" "$OUT_FWD"
+mv -- "$TMP_REV" "$OUT_REV"
+test -s "$OUT_FWD"
+test -s "$OUT_REV"
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -685,6 +704,21 @@ if [ ! -s "$GENERATED" ]; then
   echo "[oxo-flow-eager] error: endorS.py produced no non-empty {sample}_endogenous_dna_mqc.json." >&2
   exit 1
 fi
+if [ "${#FILES[@]}" -gt 1 ]; then
+  if ! python3 - "$GENERATED" "{sample}" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    payload = json.load(fh)
+row = payload.get("data", dict()).get(sys.argv[2], dict())
+if "endogenous_dna_post" not in row:
+    raise SystemExit(1)
+PY
+  then
+    echo "[oxo-flow-eager] error: endorS.py output lacks endogenous_dna_post for the post-filter flagstat (malformed post file?)." >&2
+    exit 1
+  fi
+fi
 cp "$GENERATED" "$OUT"
 test -s "$OUT"
 '''
@@ -745,6 +779,21 @@ GENERATED="$SCRATCH/{sample}_endogenous_dna_mqc.json"
 if [ ! -s "$GENERATED" ]; then
   echo "[oxo-flow-eager] error: endorS.py produced no non-empty {sample}_endogenous_dna_mqc.json." >&2
   exit 1
+fi
+if [ "${#FILES[@]}" -gt 1 ]; then
+  if ! python3 - "$GENERATED" "{sample}" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    payload = json.load(fh)
+row = payload.get("data", dict()).get(sys.argv[2], dict())
+if "endogenous_dna_post" not in row:
+    raise SystemExit(1)
+PY
+  then
+    echo "[oxo-flow-eager] error: endorS.py output lacks endogenous_dna_post for the post-filter flagstat (malformed post file?)." >&2
+    exit 1
+  fi
 fi
 cp "$GENERATED" "$OUT"
 test -s "$OUT"
@@ -941,12 +990,19 @@ time_limit = "24h"
 name = "picard_addorreplacereadgroups"
 description = "picard AddOrReplaceReadGroups for MultiVCFAnalyzer input (upstream picard_addorreplacereadgroups)"
 when = "config.run_genotyping && config.genotyping_tool == 'ug' && config.run_multivcfanalyzer"
-input = ["results/genotyping_input/{sample}.bam"]
+input = [
+    "results/genotyping_input/{sample}.bam",
+    "results/genotyping_input/{sample}.bam.bai",
+]
 output = ["results/genotyping/{sample}_rg.bam", "results/genotyping/{sample}_rg.bam.bai"]
 shell = '''
 set -euo pipefail
 mkdir -p results/genotyping
 rm -f "results/genotyping/{sample}_rg.bam" "results/genotyping/{sample}_rg.bam.bai"
+if [ ! -s "{input[1]}" ]; then
+  echo "[oxo-flow-eager] error: canonical genotyping input BAM index missing: {input[1]}" >&2
+  exit 1
+fi
 picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m AddOrReplaceReadGroups I="{input[0]}" O="results/genotyping/{sample}_rg.bam" RGID=1 RGLB="{sample}_rg" RGPL=illumina RGPU=4410 RGSM="{sample}_rg" VALIDATION_STRINGENCY=LENIENT
 if [ "{config.large_ref}" = "true" ]; then
   samtools index -c "results/genotyping/{sample}_rg.bam" "results/genotyping/{sample}_rg.bam.bai"
@@ -970,6 +1026,7 @@ description = "GATK3 UnifiedGenotyper via gatk3 wrapper (upstream genotyping_ug)
 when = "config.run_genotyping && config.genotyping_tool == 'ug' && !config.run_multivcfanalyzer"
 input = [
     "results/genotyping_input/{sample}.bam",
+    "results/genotyping_input/{sample}.bam.bai",
     "results/reference_genome/fasta_index/reference.dict",
 ]
 output = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
@@ -978,7 +1035,10 @@ set -euo pipefail
 mkdir -p results/genotyping
 cd results/genotyping
 rm -f {sample}.intervals {sample}.realign.bam {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
-samtools index "$OLDPWD/{input[0]}"
+if [ ! -s "$OLDPWD/{input[1]}" ]; then
+  echo "[oxo-flow-eager] error: canonical genotyping input BAM index missing: {input[1]}" >&2
+  exit 1
+fi
 DBQ=""
 if [ -n "{config.gatk_ug_defaultbasequalities}" ]; then DBQ="--defaultBaseQualities {config.gatk_ug_defaultbasequalities}"; fi
 gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals $DBQ
@@ -1000,6 +1060,7 @@ description = "GATK3 UnifiedGenotyper via gatk3 wrapper on the RG-replaced BAM (
 when = "config.run_genotyping && config.genotyping_tool == 'ug' && config.run_multivcfanalyzer"
 input = [
     "results/genotyping/{sample}_rg.bam",
+    "results/genotyping/{sample}_rg.bam.bai",
     "results/reference_genome/fasta_index/reference.dict",
 ]
 output = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
@@ -1008,7 +1069,10 @@ set -euo pipefail
 mkdir -p results/genotyping
 cd results/genotyping
 rm -f {sample}.intervals {sample}.realign.bam {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
-samtools index "$OLDPWD/{input[0]}"
+if [ ! -s "$OLDPWD/{input[1]}" ]; then
+  echo "[oxo-flow-eager] error: RG-replaced genotyping BAM index missing: {input[1]}" >&2
+  exit 1
+fi
 DBQ=""
 if [ -n "{config.gatk_ug_defaultbasequalities}" ]; then DBQ="--defaultBaseQualities {config.gatk_ug_defaultbasequalities}"; fi
 gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals $DBQ
@@ -1030,6 +1094,7 @@ description = "GATK HaplotypeCaller genotyping (upstream genotyping_hc)"
 when = "config.run_genotyping && config.genotyping_tool == 'hc'"
 input = [
     "results/genotyping_input/{sample}.bam",
+    "results/genotyping_input/{sample}.bam.bai",
     "results/reference_genome/fasta_index/reference.dict",
 ]
 output = ["results/genotyping/{sample}.haplotypecaller.vcf.gz"]
@@ -1038,6 +1103,10 @@ set -euo pipefail
 mkdir -p results/genotyping
 cd results/genotyping
 rm -f {sample}.haplotypecaller.vcf {sample}.haplotypecaller.vcf.gz
+if [ ! -s "$OLDPWD/{input[1]}" ]; then
+  echo "[oxo-flow-eager] error: canonical genotyping input BAM index missing: {input[1]}" >&2
+  exit 1
+fi
 gatk HaplotypeCaller --java-options "-Xmx$(( {effective_memory_mb} * 3 / 4 ))m" -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -O {sample}.haplotypecaller.vcf -stand-call-conf {config.gatk_call_conf} --sample-ploidy {config.gatk_ploidy} --output-mode {config.gatk_hc_out_mode} --emit-ref-confidence {config.gatk_hc_emitrefconf}
 bgzip -@ {threads} {sample}.haplotypecaller.vcf
 '''
@@ -1054,6 +1123,7 @@ description = "freebayes genotyping (upstream genotyping_freebayes)"
 when = "config.run_genotyping && config.genotyping_tool == 'freebayes'"
 input = [
     "results/genotyping_input/{sample}.bam",
+    "results/genotyping_input/{sample}.bam.bai",
     "results/reference_genome/fasta_index/reference.fa",
     "results/reference_genome/fasta_index/reference.fa.fai",
 ]
@@ -1063,6 +1133,10 @@ set -euo pipefail
 mkdir -p results/genotyping
 cd results/genotyping
 rm -f {sample}.freebayes.vcf {sample}.freebayes.vcf.gz
+if [ ! -s "$OLDPWD/{input[1]}" ]; then
+  echo "[oxo-flow-eager] error: canonical genotyping input BAM index missing: {input[1]}" >&2
+  exit 1
+fi
 FREEBAYES_G=""
 if [ "{config.freebayes_g}" != "0" ]; then FREEBAYES_G="-g {config.freebayes_g}"; fi
 freebayes -f "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -p {config.freebayes_p} -C {config.freebayes_C} $FREEBAYES_G "$OLDPWD/{input[0]}" > {sample}.freebayes.vcf
@@ -1084,7 +1158,10 @@ time_limit = "24h"
 name = "genotyping_angsd"
 description = "ANGSD genotyping likelihoods (upstream genotyping_angsd)"
 when = "config.run_genotyping && config.genotyping_tool == 'angsd'"
-input = ["results/genotyping_input/{sample}.bam"]
+input = [
+    "results/genotyping_input/{sample}.bam",
+    "results/genotyping_input/{sample}.bam.bai",
+]
 output = [
     "results/genotyping/{sample}.angsd.arg",
     "results/genotyping/{sample}.angsd.glf.gz",
@@ -1125,9 +1202,15 @@ rootpath() {
 mkdir -p results/genotyping
 cd results/genotyping
 rm -f {sample}.angsd.arg {sample}.angsd.glf.gz
+BAM_SRC="$(rootpath "{input[0]}")"
+BAI_SRC="$(rootpath "{input[1]}")"
+if [ ! -s "$BAM_SRC" ] || [ ! -s "$BAI_SRC" ]; then
+  echo "[oxo-flow-eager] error: canonical genotyping BAM/index missing: $BAM_SRC / $BAI_SRC" >&2
+  exit 1
+fi
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/eager-angsd-{sample}.XXXXXX")
 trap 'rm -rf "$SCRATCH"' EXIT
-echo "$(rootpath "{input[0]}")" > "$SCRATCH/{sample}.bam.filelist"
+echo "$BAM_SRC" > "$SCRATCH/{sample}.bam.filelist"
 FASTA_ARGS=""
 if [ "{config.angsd_createfasta}" = "true" ]; then
   if [ "{config.angsd_fastamethod}" = "random" ]; then

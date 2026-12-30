@@ -28,7 +28,7 @@
 [workflow]
 name = "oxo-flow-eager"
 version = "0.1.0"
-description = "Ancient DNA (aDNA) analysis: FastQC -> fastp (optional) -> AdapterRemoval -> BWA aln -> MarkDuplicates/DeDup -> DamageProfiler -> pileupCaller genotyping (optional) -> MultiQC — oxo-flow port of nf-core/eager 2.5.3"
+description = "Ancient DNA (aDNA) analysis: FastQC -> fastp (optional) -> AdapterRemoval -> BWA aln -> MarkDuplicates/DeDup -> DamageProfiler -> unconditional endorSpy -> pileupCaller/genotyping (optional) -> MultiQC — oxo-flow port of nf-core/eager 2.5.3"
 author = "oxo-flow-community"
 sample_groups_file = "test/fixtures/groups.tsv"
 
@@ -1572,7 +1572,7 @@ name = "genotyping_input_rmdup"
 description = "Stage the deduplicated BAM as the canonical genotyping input (genotyping_source raw/trimmed without active trimming)"
 when = "config.run_genotyping && (config.genotyping_source == 'raw' || (config.genotyping_source == 'trimmed' && config.run_trim_bam)) && (!config.run_trim_bam || config.udg_type == 'full')"
 input = ["results/deduplication/{sample}/{sample}_rmdup.bam"]
-output = ["results/genotyping_input/{sample}.bam"]
+output = ["results/genotyping_input/{sample}.bam", "results/genotyping_input/{sample}.bam.bai"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
@@ -1593,7 +1593,18 @@ fi
 if ! ln "$SRC" "$OUT" 2>/dev/null; then
   cp "$SRC" "$OUT"
 fi
+SRC_BAI="${SRC}.bai"
+if [ -s "$SRC_BAI" ]; then
+  if ! ln "$SRC_BAI" "$OUT.bai" 2>/dev/null; then
+    cp "$SRC_BAI" "$OUT.bai"
+  fi
+elif [ "{config.large_ref}" = "true" ]; then
+  samtools index -c "$OUT" "$OUT.bai"
+else
+  samtools index "$OUT" "$OUT.bai"
+fi
 test -s "$OUT"
+test -s "$OUT.bai"
 '''
 tags = ["genotyping", "bam"]
 
@@ -1607,7 +1618,7 @@ name = "genotyping_input_trimmed"
 description = "Stage the trimmed BAM as the canonical genotyping input (run_trim_bam=true, udg_type none/half)"
 when = "config.run_genotyping && (config.genotyping_source == 'raw' || config.genotyping_source == 'trimmed') && config.run_trim_bam && config.udg_type != 'full'"
 input = ["results/trimmed_bam/{sample}_udg{config.udg_type}.trimmed.bam"]
-output = ["results/genotyping_input/{sample}.bam"]
+output = ["results/genotyping_input/{sample}.bam", "results/genotyping_input/{sample}.bam.bai"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
@@ -1628,7 +1639,18 @@ fi
 if ! ln "$SRC" "$OUT" 2>/dev/null; then
   cp "$SRC" "$OUT"
 fi
+SRC_BAI="${SRC}.bai"
+if [ -s "$SRC_BAI" ]; then
+  if ! ln "$SRC_BAI" "$OUT.bai" 2>/dev/null; then
+    cp "$SRC_BAI" "$OUT.bai"
+  fi
+elif [ "{config.large_ref}" = "true" ]; then
+  samtools index -c "$OUT" "$OUT.bai"
+else
+  samtools index "$OUT" "$OUT.bai"
+fi
 test -s "$OUT"
+test -s "$OUT.bai"
 '''
 tags = ["genotyping", "bam"]
 
@@ -1642,7 +1664,7 @@ name = "genotyping_input_pmd"
 description = "Stage the pmdtools BAM as the canonical genotyping input (genotyping_source=pmd, run_pmdtools=true)"
 when = "config.run_genotyping && config.genotyping_source == 'pmd' && config.run_pmdtools"
 input = ["results/pmdtools/{sample}.pmd.bam"]
-output = ["results/genotyping_input/{sample}.bam"]
+output = ["results/genotyping_input/{sample}.bam", "results/genotyping_input/{sample}.bam.bai"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
@@ -1663,7 +1685,18 @@ fi
 if ! ln "$SRC" "$OUT" 2>/dev/null; then
   cp "$SRC" "$OUT"
 fi
+SRC_BAI="${SRC}.bai"
+if [ -s "$SRC_BAI" ]; then
+  if ! ln "$SRC_BAI" "$OUT.bai" 2>/dev/null; then
+    cp "$SRC_BAI" "$OUT.bai"
+  fi
+elif [ "{config.large_ref}" = "true" ]; then
+  samtools index -c "$OUT" "$OUT.bai"
+else
+  samtools index "$OUT" "$OUT.bai"
+fi
 test -s "$OUT"
+test -s "$OUT.bai"
 '''
 tags = ["genotyping", "bam"]
 
@@ -1677,7 +1710,7 @@ name = "genotyping_input_rescaled"
 description = "Stage the mapDamage-rescaled BAM as the canonical genotyping input (genotyping_source=rescaled, run_mapdamage_rescaling=true)"
 when = "config.run_genotyping && config.genotyping_source == 'rescaled' && config.run_mapdamage_rescaling"
 input = ["results/damage_rescaling/{sample}_rmdup_rescaled.bam"]
-output = ["results/genotyping_input/{sample}.bam"]
+output = ["results/genotyping_input/{sample}.bam", "results/genotyping_input/{sample}.bam.bai"]
 shell = '''
 set -euo pipefail
 ROOT=$PWD
@@ -1698,7 +1731,18 @@ fi
 if ! ln "$SRC" "$OUT" 2>/dev/null; then
   cp "$SRC" "$OUT"
 fi
+SRC_BAI="${SRC}.bai"
+if [ -s "$SRC_BAI" ]; then
+  if ! ln "$SRC_BAI" "$OUT.bai" 2>/dev/null; then
+    cp "$SRC_BAI" "$OUT.bai"
+  fi
+elif [ "{config.large_ref}" = "true" ]; then
+  samtools index -c "$OUT" "$OUT.bai"
+else
+  samtools index "$OUT" "$OUT.bai"
+fi
 test -s "$OUT"
+test -s "$OUT.bai"
 '''
 tags = ["genotyping", "bam"]
 
@@ -1712,7 +1756,7 @@ name = "genotyping_input_invalid"
 description = "Fail fast on an invalid genotyping_source combination before any genotyping rule runs (upstream main.nf exit 1 guards)"
 when = "config.run_genotyping && ((config.genotyping_source == 'trimmed' && !config.run_trim_bam) || (config.genotyping_source == 'pmd' && !config.run_pmdtools) || (config.genotyping_source == 'rescaled' && !config.run_mapdamage_rescaling) || (config.genotyping_source != 'raw' && config.genotyping_source != 'trimmed' && config.genotyping_source != 'pmd' && config.genotyping_source != 'rescaled'))"
 input = []
-output = ["results/genotyping_input/{sample}.bam"]
+output = ["results/genotyping_input/{sample}.bam", "results/genotyping_input/{sample}.bam.bai"]
 shell = '''
 set -euo pipefail
 if [ "{config.genotyping_source}" = "trimmed" ]; then
@@ -1769,7 +1813,8 @@ input = [
     "results/reference_genome/fasta_index/reference.fa.fai",
 ]
 expand_inputs = [
-    { pattern = "results/genotyping_input/{sample}.bam", variables = { sample = "config.samples_list" } }
+    { pattern = "results/genotyping_input/{sample}.bam", variables = { sample = "config.samples_list" } },
+    { pattern = "results/genotyping_input/{sample}.bam.bai", variables = { sample = "config.samples_list" } },
 ]
 output = [
     "results/genotyping/pileupcaller.double.snp",
@@ -1804,10 +1849,11 @@ BED_ARGS=()
 SNP_ARGS=()
 if [ -n "{config.pileupcaller_bedfile}" ]; then BED_ARGS=(-l "$(rootpath "{config.pileupcaller_bedfile}")"); fi
 if [ -n "{config.pileupcaller_snpfile}" ]; then SNP_ARGS=(-f "$(rootpath "{config.pileupcaller_snpfile}")"); fi
-# {input} contains BOTH the declared reference inputs and the expand_inputs
-# BAM list. Separate them explicitly: only *.bam positionals may reach
-# samtools mpileup; the reference is passed only via -f. Fail closed on any
-# unexpected/non-BAM or empty path instead of passing it as an alignment.
+# {input} contains the declared reference inputs, the expand_inputs BAM
+# list, and the matching canonical BAM indexes. Separate them explicitly:
+# only *.bam positionals may reach samtools mpileup; the reference is passed
+# only via -f. Fail closed on any unexpected/empty path or missing BAM index
+# instead of passing it as an alignment.
 BAMS=()
 for f in {input}; do
   case "$f" in
@@ -1818,10 +1864,16 @@ for f in {input}; do
       fi
       BAMS+=("$(rootpath "$f")")
       ;;
+    *.bam.bai)
+      if [ ! -s "$(rootpath "$f")" ]; then
+        echo "[oxo-flow-eager] error: missing/empty BAM index input '$f' for pileupCaller." >&2
+        exit 1
+      fi
+      ;;
     results/reference_genome/fasta_index/reference.fa|results/reference_genome/fasta_index/reference.fa.fai)
       ;;
     *)
-      echo "[oxo-flow-eager] error: unexpected non-BAM input '$f' for pileupCaller (only BAMs plus canonical reference.fa/.fai are declared)." >&2
+      echo "[oxo-flow-eager] error: unexpected non-BAM input '$f' for pileupCaller (only BAMs, canonical BAM indexes, and reference.fa/.fai are declared)." >&2
       exit 1
       ;;
   esac
@@ -1836,6 +1888,10 @@ if [ ! -s "$REF_FASTA" ]; then
   exit 1
 fi
 for b in "${BAMS[@]}"; do
+  if [ ! -s "${b}.bai" ]; then
+    echo "[oxo-flow-eager] error: missing BAM index '${b}.bai' for pileupCaller." >&2
+    exit 1
+  fi
   if ! samtools quickcheck -v "$b"; then
     echo "[oxo-flow-eager] error: invalid BAM input '$b' for pileupCaller (samtools quickcheck failed)." >&2
     exit 1
@@ -1873,7 +1929,8 @@ input = [
     "results/reference_genome/fasta_index/reference.fa.fai",
 ]
 expand_inputs = [
-    { pattern = "results/genotyping_input/{sample}.bam", variables = { sample = "config.samples_list" } }
+    { pattern = "results/genotyping_input/{sample}.bam", variables = { sample = "config.samples_list" } },
+    { pattern = "results/genotyping_input/{sample}.bam.bai", variables = { sample = "config.samples_list" } },
 ]
 output = [
     "results/genotyping/pileupcaller.single.snp",
@@ -1908,10 +1965,11 @@ BED_ARGS=()
 SNP_ARGS=()
 if [ -n "{config.pileupcaller_bedfile}" ]; then BED_ARGS=(-l "$(rootpath "{config.pileupcaller_bedfile}")"); fi
 if [ -n "{config.pileupcaller_snpfile}" ]; then SNP_ARGS=(-f "$(rootpath "{config.pileupcaller_snpfile}")"); fi
-# {input} contains BOTH the declared reference inputs and the expand_inputs
-# BAM list. Separate them explicitly: only *.bam positionals may reach
-# samtools mpileup; the reference is passed only via -f. Fail closed on any
-# unexpected/non-BAM or empty path instead of passing it as an alignment.
+# {input} contains the declared reference inputs, the expand_inputs BAM
+# list, and the matching canonical BAM indexes. Separate them explicitly:
+# only *.bam positionals may reach samtools mpileup; the reference is passed
+# only via -f. Fail closed on any unexpected/empty path or missing BAM index
+# instead of passing it as an alignment.
 BAMS=()
 for f in {input}; do
   case "$f" in
@@ -1922,10 +1980,16 @@ for f in {input}; do
       fi
       BAMS+=("$(rootpath "$f")")
       ;;
+    *.bam.bai)
+      if [ ! -s "$(rootpath "$f")" ]; then
+        echo "[oxo-flow-eager] error: missing/empty BAM index input '$f' for pileupCaller." >&2
+        exit 1
+      fi
+      ;;
     results/reference_genome/fasta_index/reference.fa|results/reference_genome/fasta_index/reference.fa.fai)
       ;;
     *)
-      echo "[oxo-flow-eager] error: unexpected non-BAM input '$f' for pileupCaller (only BAMs plus canonical reference.fa/.fai are declared)." >&2
+      echo "[oxo-flow-eager] error: unexpected non-BAM input '$f' for pileupCaller (only BAMs, canonical BAM indexes, and reference.fa/.fai are declared)." >&2
       exit 1
       ;;
   esac
@@ -1940,6 +2004,10 @@ if [ ! -s "$REF_FASTA" ]; then
   exit 1
 fi
 for b in "${BAMS[@]}"; do
+  if [ ! -s "${b}.bai" ]; then
+    echo "[oxo-flow-eager] error: missing BAM index '${b}.bai' for pileupCaller." >&2
+    exit 1
+  fi
   if ! samtools quickcheck -v "$b"; then
     echo "[oxo-flow-eager] error: invalid BAM input '$b' for pileupCaller (samtools quickcheck failed)." >&2
     exit 1

@@ -86,7 +86,13 @@ class _FastxEntry(object):
 
 
 class FastxFile(object):
+    _instances = 0
+
     def __init__(self, filename):
+        FastxFile._instances += 1
+        if (_fake_env("EAGER_FAKE_FASTX_FAIL_SECOND") == "1"
+                and FastxFile._instances >= 2):
+            raise RuntimeError("injected fake FastxFile failure on reverse input")
         if filename.endswith(".gz"):
             self._fh = gzip.open(filename, "rt")
         else:
