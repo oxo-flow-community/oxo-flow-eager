@@ -30,14 +30,15 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 STUB_TOOLS = Path(__file__).resolve().parent / "stub_tools.py"
+FAKE_PYDEPS = Path(__file__).resolve().parent / "fake_pydeps"
 STUB_NAMES = [
     "rename", "fastqc", "samtools", "picard", "bwa", "bowtie2-build",
     "bowtie2", "circulargenerator", "realignsamfile", "AdapterRemoval",
     "AdapterRemovalFixPrefix", "pigz", "fastp", "preseq", "dedup",
-    "damageprofiler", "qualimap", "multiqc", "extract_map_reads.py",
+    "damageprofiler", "qualimap", "multiqc",
     "pileupCaller", "eigenstrat_snp_coverage", "bgzip", "gatk3", "gatk",
     "freebayes", "angsd", "vcf2genome", "multivcfanalyzer", "bcftools",
-    "mtnucratio", "contamination", "endorS.py", "bam", "bedtools",
+    "mtnucratio", "contamination", "bam", "bedtools",
     "bbduk.sh", "kraken2", "malt-run", "MaltExtract",
     "postprocessing.AMPS.r", "mapDamage", "pmdtools",
     "sexdeterrmine",
@@ -118,6 +119,12 @@ class Sandbox:
         shutil.copy2(REPO / "main.oxoflow", self.wd / "main.oxoflow")
         for d in ("rules", "assets", "scripts"):
             shutil.copytree(REPO / d, self.wd / d)
+        # The engine launches rule shells with a sanitized PYTHONPATH, so the
+        # real upstream helpers execute against the lightweight pysam/xopen
+        # test doubles copied next to them (Python puts the script directory
+        # on sys.path). Production does not ship these doubles.
+        for dep in FAKE_PYDEPS.glob("*.py"):
+            shutil.copy2(dep, self.wd / "scripts" / dep.name)
         shutil.copytree(REPO / "test" / "fixtures", self.wd / "test" / "fixtures")
         wf = (self.wd / "main.oxoflow").read_text(encoding="utf-8")
         wf = re.sub(r"^environment\s*=.*$", "# environment stripped for stub test", wf, flags=re.M)
@@ -133,6 +140,10 @@ class Sandbox:
     def env(self, stublog, extra=None):
         env = os.environ.copy()
         env["PATH"] = f"{self.stubbin}:{env.get('PATH', '')}"
+        old_py = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{FAKE_PYDEPS}:{old_py}" if old_py else str(FAKE_PYDEPS)
+        if "EAGER_FAKE_MAPPED_READS" not in env:
+            env["EAGER_FAKE_MAPPED_READS"] = "FIXTURE:read0"
         if stublog is not None:
             env["STUB_LOG"] = str(stublog)
         if extra:
@@ -151,7 +162,8 @@ class Sandbox:
         log = self.wd.parent / f"stublog-{self.wd.name}-{int(time.time()*1e9)}.jsonl"
         (self.wd / ".eager_stub_log").write_text(str(log), encoding="utf-8")
         (self.stubbin / ".eager_stub_log").write_text(str(log), encoding="utf-8")
-        stub_env = {"STUB_LOG": str(log)}
+        stub_env = {"STUB_LOG": str(log),
+                    "EAGER_FAKE_MAPPED_READS": "FIXTURE:read0"}
         if env_extra:
             stub_env.update({k: str(v) for k, v in env_extra.items()})
         payload = json.dumps(stub_env)
@@ -231,8 +243,8 @@ def readme_doc_checks(text, main, config, keys, allowed_unwired):
         ok(key not in rows, f"duplicate README config row for {key}")
         rows[key] = (default, notes)
     main_keys = set(keys)
-    ok(len(keys) == 172, f"expected 172 [config] keys, parsed {len(keys)}")
-    ok(len(rows) == 172, f"expected 172 README config rows, parsed {len(rows)}")
+    ok(len(keys) == 171, f"expected 171 [config] keys, parsed {len(keys)}")
+    ok(len(rows) == 171, f"expected 171 README config rows, parsed {len(rows)}")
     ok(set(rows) == main_keys,
        f"README config table keys differ from main.oxoflow: "
        f"missing={sorted(main_keys - set(rows))}, extra={sorted(set(rows) - main_keys)}")
@@ -553,7 +565,6 @@ def static_checks():
         "out_dir": "results",  # accepted no-op; outputs stay under results/
         "run_lanemerge": False,  # explicit gate for port directory input
         "multivcf_samples": ["S1", "S2"],  # fixture cohort selection
-        "run_endor_spy": False,  # upstream runs endorSpy unconditionally
         "bam_input": False,  # upstream `bam=false` / null
         "input_bam": "",
         "bcftools_stats_source": "auto",  # port auto-source selector
@@ -565,6 +576,8 @@ def static_checks():
     for key, expected in documented_deviations.items():
         ok(key in config and config[key] == expected,
            f"documented deviation {key} must stay {expected!r}, got {config.get(key)!r}")
+    ok("run_endor_spy" not in config,
+       "run_endor_spy was removed: upstream endorSpy is unconditional and gated only by bam filtering")
     # Upstream defaults intentionally not exposed (fixed representation or
     # non-applicable upstream-only knobs); document rather than silently omit.
     upstream_not_exposed = {
@@ -610,11 +623,11 @@ def plan_matrix(sb):
         ("default", [], ["input_reads_raw", "pre_ar_reads_input", "fastqc",
                          "adapter_removal", "mapping_reads_ar", "fastqc_after_clipping",
                          "bwa_aln", "samtools_flagstat", "markduplicates", "preseq",
-                         "damageprofiler", "qualimap", "multiqc"],
+                         "damageprofiler", "qualimap", "endor_spy", "multiqc"],
          ["bwa_aln_noar", "bwamem", "bowtie2", "circularmapper",
           "fastp", "dedup_passthrough", "input_reads_lanemerge", "input_reads_convert",
           "indexinputbam", "mapping_reads_prear", "mapping_reads_postar",
-          "mapping_reads_postar_noar"]),
+          "mapping_reads_postar_noar", "endor_spy_filtered", "qualimap_trimmed"]),
         ("mapper=bwamem", ["mapper=bwamem"],
          ["bwamem", "adapter_removal", "mapping_reads_ar", "samtools_flagstat",
           "markduplicates", "preseq", "damageprofiler", "qualimap"],
@@ -674,8 +687,8 @@ def plan_matrix(sb):
          ["dedup", "preseq_dedup"]),
         ("filter", ["run_bam_filtering=true"],
          ["samtools_filter", "samtools_flagstat_after_filter",
-          "markduplicates_filtered", "preseq_filtered"],
-         ["samtools_filter_bwaaln", "markduplicates", "preseq"]),
+          "markduplicates_filtered", "preseq_filtered", "endor_spy_filtered"],
+         ["samtools_filter_bwaaln", "markduplicates", "preseq", "endor_spy"]),
         ("filter+skip_dedup", ["run_bam_filtering=true", "skip_deduplication=true"],
          ["samtools_filter", "dedup_passthrough_filtered", "preseq_filtered",
           "damageprofiler"],
@@ -726,10 +739,45 @@ def plan_matrix(sb):
          ["samtools_filter", "kraken", "kraken_parse", "kraken_merge"], []),
         ("unzip_reference", ["unzip_reference=true"],
          ["unzip_reference", "make_seq_dict", "make_bwa_index", "bwa_aln"], ["make_fasta_index"]),
-        ("endor_spy", ["run_endor_spy=true"], ["endor_spy"], []),
         ("bedtools_coverage", ["run_bedtools_coverage=true", "anno_file=pileup.bed"],
-         ["bedtools_coverage", "markduplicates"], []),
-        ("bam_trim", ["run_trim_bam=true"], ["bam_trim"], []),
+         ["bedtools_coverage", "markduplicates", "endor_spy"], []),
+        ("bam_trim", ["run_trim_bam=true"],
+         ["bam_trim", "qualimap_trimmed"], ["qualimap"]),
+        ("bam_trim+udg_full", ["run_trim_bam=true", "udg_type=full"],
+         ["qualimap"], ["bam_trim", "qualimap_trimmed"]),
+        ("bam_trim+sexdet", ["run_trim_bam=true", "run_sexdeterrmine=true"],
+         ["bam_trim", "qualimap_trimmed", "sexdeterrmine_prep_trimmed", "sexdeterrmine"],
+         ["qualimap", "sexdeterrmine_prep"]),
+        ("sexdet+udg_full+trim", ["run_trim_bam=true", "udg_type=full",
+                                  "run_sexdeterrmine=true"],
+         ["qualimap", "sexdeterrmine_prep", "sexdeterrmine"],
+         ["bam_trim", "qualimap_trimmed", "sexdeterrmine_prep_trimmed"]),
+        ("geno_raw", ["run_genotyping=true", "genotyping_tool=freebayes"],
+         ["genotyping_input_rmdup", "genotyping_freebayes"],
+         ["genotyping_input_trimmed", "genotyping_input_pmd",
+          "genotyping_input_rescaled", "genotyping_input_invalid"]),
+        ("geno_raw+trim", ["run_genotyping=true", "genotyping_tool=freebayes",
+                           "run_trim_bam=true"],
+         ["bam_trim", "genotyping_input_trimmed", "genotyping_freebayes"],
+         ["genotyping_input_rmdup", "qualimap"]),
+        ("geno_raw+trim+udg_full", ["run_genotyping=true", "genotyping_tool=freebayes",
+                                    "run_trim_bam=true", "udg_type=full"],
+         ["genotyping_input_rmdup", "genotyping_freebayes"],
+         ["bam_trim", "genotyping_input_trimmed"]),
+        ("geno_source_trimmed", ["run_genotyping=true", "genotyping_tool=freebayes",
+                                 "genotyping_source=trimmed", "run_trim_bam=true"],
+         ["genotyping_input_trimmed", "genotyping_freebayes"],
+         ["genotyping_input_rmdup"]),
+        ("geno_source_pmd", ["run_genotyping=true", "genotyping_tool=freebayes",
+                             "genotyping_source=pmd", "run_pmdtools=true",
+                             "pmdtools_reference_mask=true", "pmdtools_mask_bed=pileup.bed"],
+         ["mask_reference_for_pmdtools", "pmdtools_masked", "genotyping_input_pmd"],
+         ["genotyping_input_rmdup", "genotyping_input_trimmed"]),
+        ("geno_source_rescaled", ["run_genotyping=true", "genotyping_tool=freebayes",
+                                  "genotyping_source=rescaled",
+                                  "run_mapdamage_rescaling=true"],
+         ["mapdamage_rescaling", "genotyping_input_rescaled"],
+         ["genotyping_input_rmdup", "genotyping_input_trimmed"]),
         ("mapdamage_rescaling", ["run_mapdamage_rescaling=true"],
          ["mapdamage_rescaling"], []),
         ("pmdtools", ["run_pmdtools=true", "pmdtools_reference_mask=true",
@@ -828,6 +876,16 @@ def default_chain(sb):
     ok(dp.exists(), "damageprofiler output missing")
     ok(sb.path("results/qualimap/S1_rmdup_bamqc/qualimapReport.html").exists(),
        "qualimap report missing")
+    endorspy = sb.path("results/endorspy/S1_endogenous_dna_mqc.json")
+    if endorspy.exists():
+        j = json.loads(endorspy.read_text())
+        ok(j.get("id") == "endorSpy"
+           and j.get("data", {}).get("S1", {}).get("endogenous_dna") == 60.0,
+           f"default chain must publish unconditional endorSpy numeric JSON: {j}")
+    else:
+        ok(False, "default chain must produce results/endorspy/S1_endogenous_dna_mqc.json")
+    ok(sb.path("results/multiqc/endorspy/S1_endogenous_dna_mqc.json").exists(),
+       "default MultiQC must stage unconditional endorspy JSON")
     ok(sb.path("results/fastqc/after_clipping/zips/S1_R1_L0.pe.combined_fastqc.zip").exists()
        and sb.path("results/fastqc/after_clipping/S1_R1_L0.pe.combined_fastqc.html").exists(),
        "fastqc_after_clipping outputs missing")
@@ -1578,8 +1636,30 @@ def config_value_guards(sb):
         res, _ = sb.run("run_genotyping=true", f"genotyping_tool={tool}",
                         "genotyping_source=trimmed", *extra, expect=1,
                         target=rule, label=f"genotyping_source guard {tool}")
-        ok("genotyping_source='trimmed' is not supported" in res.stdout,
-           f"{tool}: genotyping_source guard message missing")
+        ok("Cannot run genotyping with 'trimmed' source without running BAM trimming" in res.stdout
+           and "--run_trim_bam" in res.stdout,
+           f"{tool}: trimmed-source-without-run_trim_bam upstream guard message missing")
+    # Invalid source values fail fast (upstream invalid-parameter guard).
+    sb.clean()
+    res, _ = sb.run("run_genotyping=true", "genotyping_tool=freebayes",
+                    "genotyping_source=bogus", expect=1,
+                    target="genotyping_input_invalid_cohort_S1",
+                    label="genotyping_source invalid value")
+    ok("unsupported genotyping_source 'bogus'" in res.stdout,
+       "invalid genotyping_source must fail with the explicit supported-values message")
+    # Each dependent source without its producer fails fast.
+    for source, need, tool_args in [
+        ("pmd", "without running pmdtools", ["run_pmdtools=false"]),
+        ("rescaled", "without running damage rescaling",
+         ["run_mapdamage_rescaling=false"]),
+    ]:
+        sb.clean()
+        res, _ = sb.run("run_genotyping=true", "genotyping_tool=freebayes",
+                        f"genotyping_source={source}", *tool_args, expect=1,
+                        target="genotyping_input_invalid_cohort_S1",
+                        label=f"genotyping_source {source} missing producer")
+        ok(need in res.stdout,
+           f"{source}: missing-producer guard message missing: {res.stdout[-500:]}")
 
     # pileupcaller happy path + method/transition flags.
     for method, trans, expect_flags in [
@@ -1616,12 +1696,14 @@ def config_value_guards(sb):
               if c["args"] and c["args"][0] == "mpileup"]
         pos = mpileup_positional(mp[0]["args"]) if mp else []
         ok(len(mp) == 1
-           and pos == [str(sb.path("results/deduplication/S1/S1_rmdup.bam").resolve())],
+           and pos == [str(sb.path("results/genotyping_input/S1.bam").resolve())],
            f"pileupcaller mpileup positional args must be exactly the BAM: {pos}")
         ok(not any("reference.fa" in a for a in pos),
            f"pileupcaller must never pass reference.fa/.fai as BAM positionals: {pos}")
-        ok(has_call(calls, "samtools", "quickcheck", "S1_rmdup.bam"),
+        ok(has_call(calls, "samtools", "quickcheck", "genotyping_input/S1.bam"),
            "pileupcaller must quickcheck BAM inputs before mpileup")
+        ok(sb.path("results/genotyping_input/S1.bam.bai").exists(),
+           "pileupcaller must have canonical genotyping_input BAM index staged")
         ok(sb.path("results/genotyping/double_eigenstrat_coverage_mqc.json").exists(),
            "parse_snp_cov.py output missing")
 
@@ -1700,20 +1782,24 @@ def hostremoval_and_failure(sb):
                         target="hostremoval_input_fastq_cohort_S1",
                         label="hostremoval")
     if res.returncode == 0:
-        ex = calls_of(calls, "extract_map_reads.py")
-        ok(len(ex) == 1, "hostremoval: extract_map_reads.py not called once")
-        joined = " ".join(ex[0]["args"]) if ex else ""
-        ok("results/mapping/bwa/S1_PE.mapped.bam" in joined, "hostremoval: wrong BAM")
-        ok("results/read_input/S1_R1.fastq.gz" in joined
-           and "results/read_input/S1_R2.fastq.gz" in joined,
-           f"hostremoval: must use canonical read_input pair: {joined}")
-        ok("-m remove" in joined,
-           f"hostremoval must use upstream default mode 'remove': {joined}")
-        ok("-merged" in joined,
-           f"hostremoval default collapsed path must pass upstream -merged: {joined}")
-        ok(sb.path("results/hostremoved_fastq/S1.mapped.hostremoved.fwd.fq.gz").exists()
-           and sb.path("results/hostremoved_fastq/S1.mapped.hostremoved.rev.fq.gz").exists(),
-           "hostremoval outputs missing")
+        fwd = sb.path("results/hostremoved_fastq/S1.mapped.hostremoved.fwd.fq.gz")
+        rev = sb.path("results/hostremoved_fastq/S1.mapped.hostremoved.rev.fq.gz")
+        ok(fwd.exists() and rev.exists()
+           and fwd.stat().st_size > 0 and rev.stat().st_size > 0,
+           "hostremoval outputs missing/empty")
+        fwd_lines = read_lines(fwd)
+        rev_lines = read_lines(rev)
+        ok(len(fwd_lines) % 4 == 0 and len(fwd_lines) > 0
+           and len(rev_lines) == len(fwd_lines),
+           "hostremoval outputs must be complete paired FASTQ records")
+        ok(not any(l.startswith("@FIXTURE:read0 ") for l in fwd_lines[::4])
+           and not any(l.startswith("@FIXTURE:read0 ") for l in rev_lines[::4]),
+           "hostremoval default -merged remove mode must drop mapped read0 from both mates")
+        ok(any(l.startswith("@FIXTURE:read1 ") for l in fwd_lines[::4])
+           and any(l.startswith("@FIXTURE:read1 ") for l in rev_lines[::4]),
+           "hostremoval must retain unmapped read1 in both mates")
+        ok(fwd.read_bytes() != sb.path("results/read_input/S1_R1.fastq.gz").read_bytes(),
+           "hostremoval remove mode must change the output relative to input")
 
     # mapper failure injection: stale canonical output removed; recovery fresh.
     sb.clean()
@@ -1799,6 +1885,9 @@ def genotyping_branches_executed(sb):
         pf = [c for c in calls_of(calls, "picard")
               if "AddOrReplaceReadGroups" in c["args"]]
         ok(len(pf) == 2, f"picard AddOrReplaceReadGroups call count {len(pf)}")
+        for s in ("S1", "S2"):
+            ok(sb.path(f"results/genotyping_input/{s}.bam.bai").exists(),
+               f"picard AddOrReplaceReadGroups {s}: canonical genotyping BAI missing")
         g3 = calls_of(calls, "gatk3")
         for s in ("S1", "S2"):
             ok(any(f"{s}_rg.bam" in " ".join(c["args"]) for c in g3),
@@ -1815,7 +1904,7 @@ def genotyping_branches_executed(sb):
         atxt = arg.read_text() if arg.exists() else ""
         ok(arg.exists() and "ANGSD_ARG" in atxt
            and "filelist=" in atxt and "eager-angsd-S1." in atxt
-           and "S1.bam.filelist" in atxt and "S1_rmdup.bam" in atxt,
+           and "S1.bam.filelist" in atxt and "genotyping_input/S1.bam" in atxt,
            "angsd declared output results/genotyping/S1.angsd.arg missing/wrong")
         ok(not sb.path("results/genotyping/angsd/S1.angsd.arg").exists(),
            "angsd output must not land in results/genotyping/angsd/")
@@ -1825,6 +1914,8 @@ def genotyping_branches_executed(sb):
         ok(not sb.path("results/genotyping/S1.bam.filelist").exists()
            and not sb.path("results/genotyping/bam.filelist").exists(),
            "angsd must not leave an undeclared/shared filelist in results/genotyping")
+        ok(sb.path("results/genotyping_input/S1.bam.bai").exists(),
+           "angsd branching must use canonical genotyping_input BAM index")
         ak = calls_of(calls, "angsd")
         bamarg = ak[0]["args"][ak[0]["args"].index("-bam") + 1] if ak and "-bam" in ak[0]["args"] else ""
         ok(len(ak) == 1 and ak[0]["cwd"].endswith("results/genotyping")
@@ -1846,7 +1937,7 @@ def genotyping_branches_executed(sb):
             arg = sb.path(f"results/genotyping/{s}.angsd.arg")
             atxt = arg.read_text() if arg.exists() else ""
             ok(arg.exists() and f"eager-angsd-{s}." in atxt
-               and f"{s}.bam.filelist" in atxt and f"{s}_rmdup.bam" in atxt,
+               and f"{s}.bam.filelist" in atxt and f"genotyping_input/{s}.bam" in atxt,
                f"angsd multisample {s}: arg missing/wrong")
             glf = sb.path(f"results/genotyping/{s}.angsd.glf.gz")
             ok(glf.exists() and f"ANGSD_GLF|{s}.angsd" in read_text_any(glf),
@@ -1880,6 +1971,8 @@ def genotyping_branches_executed(sb):
             f"genotyping_hc upstream default must pass --emit-ref-confidence GVCF: {hc_args}",
         )
         ok(bool(calls_of(calls, "bgzip")), "bgzip not invoked by genotyping_hc")
+        ok(sb.path("results/genotyping_input/S1.bam.bai").exists(),
+           "genotyping_hc must use canonical genotyping_input BAM index")
 
     # genotyping_freebayes output path/content
     sb.clean()
@@ -1897,6 +1990,8 @@ def genotyping_branches_executed(sb):
             and "-g" not in fb_args,
             f"genotyping_freebayes upstream defaults must be p=2 C=1 g=0: {fb_args}",
         )
+        ok(sb.path("results/genotyping_input/S1.bam.bai").exists(),
+           "genotyping_freebayes must use canonical genotyping_input BAM index")
 
 
 def post_ar_and_filter_executed(sb):
@@ -2061,11 +2156,11 @@ def post_ar_and_filter_executed(sb):
         pos = mpileup_positional(mp[0]["args"]) if mp else []
         ok(mp and "reference.fa" in " ".join(mp[0]["args"]),
            f"pileupcaller mpileup must use the reference: {flattened(mp)}")
-        ok(pos == [str(sb.path("results/deduplication/S1/S1_rmdup.bam").resolve())],
+        ok(pos == [str(sb.path("results/genotyping_input/S1.bam").resolve())],
            f"pileupcaller BAM-mode positionals must be exactly the BAM: {pos}")
         ok(not any("reference.fa" in a for a in pos),
            f"pileupcaller BAM mode must never pass reference files as BAMs: {pos}")
-        ok(has_call(calls, "samtools", "quickcheck", "S1_rmdup.bam"),
+        ok(has_call(calls, "samtools", "quickcheck", "genotyping_input/S1.bam"),
            "pileupcaller BAM mode must quickcheck the BAM")
         ok(bool(calls_of(calls, "pileupCaller")), "pileupCaller not called in BAM mode")
 
@@ -2083,13 +2178,22 @@ def post_ar_and_filter_executed(sb):
         universal_newlines=True)
     ok(bad_mp.returncode != 0,
        "samtools mpileup stub must reject reference.fa/.fai as positional inputs")
+    (mp_dir / "S1.bam.bai").write_text("FAKE_BAI\n")
     good_mp = subprocess.run(
         [str(sb.stubbin / "samtools"), "mpileup", "-B", "--ignore-RG", "-q", "30", "-Q", "30",
          "-f", "reference.fa", "S1.bam"],
         cwd=mp_dir, env=sb.env(None), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         universal_newlines=True)
     ok(good_mp.returncode == 0 and "bams=S1.bam" in good_mp.stdout,
-       f"samtools mpileup stub must accept BAM-only positional input: {good_mp.stdout} {good_mp.stderr}")
+       f"samtools mpileup stub must accept indexed BAM positional input: {good_mp.stdout} {good_mp.stderr}")
+    (mp_dir / "S1.bam.bai").unlink()
+    no_bai_mp = subprocess.run(
+        [str(sb.stubbin / "samtools"), "mpileup", "-B", "--ignore-RG", "-q", "30", "-Q", "30",
+         "-f", "reference.fa", "S1.bam"],
+        cwd=mp_dir, env=sb.env(None), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True)
+    ok(no_bai_mp.returncode != 0,
+       "samtools mpileup stub must reject an unindexed BAM")
 
     # lanemerge route also fails fast on single_end=true
     sb.clean()
@@ -2147,14 +2251,14 @@ def post_ar_and_filter_executed(sb):
                         target="hostremoval_input_fastq_cohort_S1",
                         label="hostremoval lanemerge")
     if res.returncode == 0:
-        ex = calls_of(calls, "extract_map_reads.py")
-        ok(len(ex) == 1, "hostremoval lanemerge: extract call count")
-        joined = " ".join(ex[0]["args"]) if ex else ""
-        ok("results/read_input/S1_R1.fastq.gz" in joined,
-           "hostremoval lanemerge: must use staged lanemerged read pair")
         ok(sb.path("results/read_input/S1_R1.fastq.gz").read_bytes()
            == sb.path("results/lanemerging/S1_R1_lanemerged.fq.gz").read_bytes(),
            "hostremoval lanemerge: read_input not lanemerged")
+        fwd_lines = read_lines(sb.path("results/hostremoved_fastq/S1.mapped.hostremoved.fwd.fq.gz"))
+        ok(len(fwd_lines) > 0 and len(fwd_lines) % 4 == 0
+           and not any(l.startswith("@FIXTURE:read0 ") for l in fwd_lines[::4])
+           and any(l.startswith("@FIXTURE:read1 ") for l in fwd_lines[::4]),
+           "hostremoval lanemerge must consume staged lanemerged pair and remove mapped reads")
 
 def main():
     ap = argparse.ArgumentParser()

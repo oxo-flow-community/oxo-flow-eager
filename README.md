@@ -17,12 +17,15 @@ fastp poly-G complexity filter, AdapterRemoval adapter clipping and read
 merging, BWA aln mapping with ancient-DNA parameters, picard MarkDuplicates
 (or DeDup) deduplication, preseq library-complexity curves, DamageProfiler
 damage-pattern estimation, Qualimap BAM QC, optional pileupCaller genotyping
-with eigenstrat SNP coverage, and a final MultiQC report. The default
-processing path runs the same pinned tool versions as the upstream pipeline,
-from the same exact-pinned conda environment (`envs/eager.yaml`), so `results/`
-is reproducible from the same input. Optional non-default branches that need an
-upstream helper not pinned in the env resolve it from `PATH` and fail fast
-when absent; no rule hardcodes a container path (see **Tools** below).
+with eigenstrat SNP coverage, Endogenous DNA estimation (endorSpy), and a
+final MultiQC report. The default processing path uses the same top-level
+package pins as the upstream `environment.yml` in one conda environment
+(`envs/eager.yaml`; a direct-pin spec, not a full transitive lock) and runs the
+same tool versions and commands as the upstream pipeline, so `results/` is
+reproducible from the same input with the same channels/solver. The upstream
+analysis helpers (`endorS.py`, `extract_map_reads.py`, and the other bundled
+scripts) live verbatim in `scripts/`, so no branch requires an external helper
+on `PATH`; no rule hardcodes a container path (see **Tools** below).
 
 ## Installation
 
@@ -133,13 +136,16 @@ Derived from `main.oxoflow`:
   container-absolute paths). The default path is fully provided by
   `envs/eager.yaml`; optional branches use upstream env tools (`angsd`,
   `contamination`, `samtools`, `sexdeterrmine`) plus the bundled upstream
-  `scripts/print_x_contamination.py` and `assets/angsd_resources/HapMapChrX.gz`
-  asset (kept from nf-core/eager 2.5.3). Only `endor_spy` (`endorS.py`) and
-  `extract_map_reads.py` require helpers that are not pinned in that spec;
-  those branches are gated off by default and fail fast with a clear error
-  when the helper is absent. `endor_spy`, `nuclear_contamination`, and
-  `sexdeterrmine` execute in per-sample scratch directories and validate
-  their outputs.
+  helpers kept verbatim from nf-core/eager 2.5.3: `scripts/endorS.py`,
+  `scripts/extract_map_reads.py` (requires the pinned `pysam`/`xopen` from
+  `envs/eager.yaml`), `scripts/print_x_contamination.py`,
+  `scripts/parse_snp_cov.py`, `scripts/kraken_parse.py`,
+  `scripts/merge_kraken_res.py`, and `assets/angsd_resources/HapMapChrX.gz`.
+  No rule resolves a helper from the external `PATH`; a missing bundled
+  helper fails fast with a clear error. `endor_spy`, `nuclear_contamination`,
+  and `sexdeterrmine` execute in per-sample scratch directories and validate
+  their outputs. `envs/eager.yaml` lists the upstream top-level package pins
+  (no full transitive lock); sub-dependencies are resolved by conda/mamba.
 
 ## Usage
 
@@ -206,8 +212,13 @@ declaration.
 **Genotyping.** Enable `run_genotyping=true` with
 `genotyping_tool=pileupcaller` plus `pileupcaller_snpfile=...` and
 `pileupcaller_bedfile=...` (the rule fails fast without them), or another
-supported tool (`ug`, `hc`, `freebayes`, `angsd`). `genotyping_source` must
-stay `raw` (the deduplicated BAM).
+supported tool (`ug`, `hc`, `freebayes`, `angsd`). `genotyping_source`
+selects the genotyping BAM with upstream semantics: `raw` and `trimmed` use
+the bamutils channel (the deduplicated BAM by default, or the trimmed BAM when
+`run_trim_bam=true` and `udg_type` is `none`/`half`; `trimmed` also requires
+`run_trim_bam=true`), `pmd` uses the pmdtools BAM (`run_pmdtools=true`), and
+`rescaled` uses the mapDamage-rescaled BAM (`run_mapdamage_rescaling=true`).
+Invalid combinations fail fast with a clear message.
 
 Copy-paste example for a two-sample directory cohort with local references:
 
@@ -246,10 +257,11 @@ relocated with it):
   `{double,single}_eigenstrat_coverage.txt` (+ `_mqc.json`), GATK/FreeBayes/
   ANGSD VCF/GLF outputs; `multivcfanalyzer/` and `consensus_sequence/` are
   results-root siblings.
+- `endorspy/{sample}_endogenous_dna_mqc.json` (always produced, like
+  upstream; includes `endogenous_dna_post` when `run_bam_filtering=true`).
 - Gated QC branches: `sex_determination/SexDet.txt` +
   `sexdeterrmine.json`, `mtnucratio/`, `nuclear_contamination/`,
-  `endorspy/`, `bedtools/{sample}_rmdup.{breadth,depth}.gz`, `multiqc/`
-  module staging.
+  `bedtools/{sample}_rmdup.{breadth,depth}.gz`, `multiqc/` module staging.
 - Metagenomics: `metagenomic_complexity_filter/`,
   `metagenomic_classification/{kraken,malt}/`, `maltextract/results/`, and
   `multiqc/` staging.
@@ -265,28 +277,30 @@ relocated with it):
   Qualimap report, MarkDuplicates rate; very low mapping or extreme duplicate
   rates flag contamination/low complexity.
 - **Library complexity:** `preseq` curve (`{sample}_PE.mapped.preseq`).
-- **Contamination/sex (if enabled):** `nuclear_contamination/`,
-  `sex_determination/`, `endorspy/` outputs.
+- **Endogenous DNA / contamination / sex:** `endorspy/` outputs (pre/post
+  filtering percentages), plus `nuclear_contamination/` and
+  `sex_determination/` when enabled.
 - **MultiQC:** review all active modules together; fixture runs are tiny
   synthetic data and should not be used to judge real library quality.
 
 ## Configuration
 
-All 172 `[config]` keys are listed below with defaults and units/allowed
+All 171 `[config]` keys are listed below with defaults and units/allowed
 values. Scientific defaults are aligned to upstream nf-core/eager 2.5.3
 `nextflow.config`; deliberate deviations are fixture/input-model values
 (`fasta`, `raw_reads_dir`, `run_lanemerge` explicit gate,
-`multivcf_samples` fixture cohort, `run_endor_spy` gated because the helper
-resolves from `PATH`, BAM input keys, split `kraken2_db`/`malt_db`,
+`multivcf_samples` fixture cohort, BAM input keys, split `kraken2_db`/`malt_db`,
 `bcftools_stats_source="auto"`, `sexdeterrmine_bedfile=""`). Key notes:
 `colour_chemistry=2` is required to actually run fastp poly-G when
 `complexity_filter_poly_g=true`; `skip_collapse=true` and `single_end=true`
-fail fast (not ported); `genotyping_source` must be `raw`; `save_reference`
-is a no-op (references are always kept); `out_dir` is accepted as a no-op
-(all outputs are written under `results/` in the engine workdir);
-`run_maltextract` requires
-`metagenomic_tool="malt"` and the taxon/NCBI files; `run_mtnucratio`
-requires a reference with the `MT` contig (or `mtnucratio_header`).
+fail fast (not ported); `genotyping_source` supports `raw`, `trimmed`, `pmd`,
+and `rescaled` with upstream routing/guards (see the Genotyping section);
+`endorSpy` runs unconditionally like upstream (no config key);
+`save_reference` is a no-op (references are always kept); `out_dir` is
+accepted as a no-op (all outputs are written under `results/` in the engine
+workdir); `run_maltextract` requires `metagenomic_tool="malt"` and the
+taxon/NCBI files; `run_mtnucratio` requires a reference with the `MT` contig
+(or `mtnucratio_header`).
 
 #### Input, libraries and step skips
 
@@ -365,7 +379,7 @@ requires a reference with the `MT` contig (or `mtnucratio_header`).
 | `min_adap_overlap` | 1 | int; minimum adapter overlap (bp) |
 | `run_genotyping` | false | bool; enable genotyping branch |
 | `genotyping_tool` | (empty) | empty (off) or `pileupcaller`, `ug`, `hc`, `freebayes`, `angsd` |
-| `genotyping_source` | "raw" | `raw` only (deduplicated BAM; upstream `pmd`, `trimmed`, `rescaled` are not ported and fail fast) |
+| `genotyping_source` | "raw" | `raw` (bamutils channel: deduplicated BAM, or trimmed BAM when run_trim_bam=true and udg_type is none/half, matching upstream main.nf 2373-2382) \| `trimmed` (same bamutils channel; requires run_trim_bam=true) \| `pmd` (pmdtools BAM; requires run_pmdtools=true) \| `rescaled` (mapDamage rescaling BAM; requires run_mapdamage_rescaling=true) |
 | `pileupcaller_method` | "randomHaploid" | `randomHaploid` \| `randomDiploid` \| `majorityCall` |
 | `pileupcaller_transitions_mode` | "AllSites" | `AllSites` \| `SkipTransitions` \| `TransitionsMissing` |
 | `pileupcaller_min_map_quality` | 30 | int; minimum mapping quality |
@@ -413,11 +427,10 @@ requires a reference with the `MT` contig (or `mtnucratio_header`).
 | `input_bam` | (empty) | path; input BAM when `bam_input=true` |
 | `run_convertinputbam` | false | bool; with `bam_input=true`, convert BAM to paired FASTQs |
 | `hostremoval_input_fastq` | false | bool; enable host-removal helper on raw FASTQs |
-| `hostremoval_mode` | "remove" | `strip` \| `replace` \| `remove` (default) (upstream enum; passed to `extract_map_reads.py -m`) |
+| `hostremoval_mode` | "remove" | `strip` \| `replace` \| `remove` (default) (upstream enum; passed to bundled `scripts/extract_map_reads.py -m`) |
 | `run_bam_filtering` | false | bool; enable BAM filtering |
 | `bam_unmapped_type` | "discard" | `discard` (default) \| `fastq` (metagenomic branches require `fastq`; upstream `keep`/`bam`/`both` are not ported and fail fast) |
 | `bam_mapping_quality_threshold` | 0 | int; minimum mapping quality for BAM filtering |
-| `run_endor_spy` | false | bool; enable endorSpy (helper from PATH; off by default) |
 | `run_bedtools_coverage` | false | bool; enable bedtools coverage |
 | `anno_file` | (empty) | path; BED annotation for bedtools coverage |
 | `anno_file_is_unsorted` | false | bool; whether the annotation BED needs sorting |
@@ -426,7 +439,7 @@ requires a reference with the `MT` contig (or `mtnucratio_header`).
 | `post_ar_trim_tail` | 7 | int; bases trimmed from 3' end (bp) |
 | `post_ar_trim_front2` | 7 | int; R2 5' trim (bp) |
 | `post_ar_trim_tail2` | 7 | int; R2 3' trim (bp) |
-| `run_trim_bam` | false | bool; enable bamutil trimming |
+| `run_trim_bam` | false | bool; enable bamutil trimming; trimmed BAMs feed Qualimap, Sex.DetERRmine prep, and genotyping when udg_type is none/half (udg_type=full stays untrimmed, like upstream) |
 | `bamutils_clip_double_stranded_none_udg_left` | 0 | int; bamutil clip length, double-stranded none-UDG left (bp) |
 | `bamutils_clip_double_stranded_none_udg_right` | 0 | int; bamutil clip length, double-stranded none-UDG right (bp) |
 | `bamutils_clip_double_stranded_half_udg_left` | 0 | int; bamutil clip length, double-stranded half-UDG left (bp) |
@@ -504,10 +517,11 @@ config-gated and off by default:
 | `run_lanemerge=true` | merges per-lane raw pairs before clipping; requires oxo-flow >= 0.16.0; all selected samples must be lane-tagged |
 | `bam_input=true` | `input_bam` pass-through into the downstream BAM chain, or with `run_convertinputbam=true` converts BAM to paired FASTQs |
 | `complexity_filter_poly_g=true` | fastp poly-G filter, active only with `colour_chemistry=2` (upstream two-colour gate) |
-| `skip_adapterremoval`, `skip_deduplication`, `run_post_ar_trimming`, `run_trim_bam` | canonical staging/passthrough wiring keeps downstream contracts intact |
+| `skip_adapterremoval`, `skip_deduplication`, `run_post_ar_trimming`, `run_trim_bam` | canonical staging/passthrough wiring keeps downstream contracts intact; `run_trim_bam=true` with `udg_type` none/half routes the trimmed BAM into Qualimap (`qualimap_trimmed`), Sex.DetERRmine prep (`sexdeterrmine_prep_trimmed`), and genotyping (`genotyping_input_trimmed`); `udg_type=full` skips trimming and keeps the deduplicated BAM, matching upstream bamutils channel routing |
 | `damage_calculation_tool=mapdamage`, `run_mapdamage_rescaling`, `run_pmdtools` | alternate damage/QC branches with the upstream flags and fail-closed output checks |
-| `run_genotyping=true` | `pileupcaller` (double/single-stranded twins + eigenstrat coverage), `ug`, `hc`, `freebayes`, `angsd`; `run_multivcfanalyzer`, `run_vcf2genome`, `run_bcftools_stats` gate downstream genotyping outputs |
-| `run_sexdeterrmine`, `run_mtnucratio`, `run_nuclear_contamination`, `run_endor_spy`, `run_bedtools_coverage` | optional QC branches; `run_endor_spy` needs `endorS.py` on `PATH` |
+| `run_genotyping=true` | `pileupcaller` (double/single-stranded twins + eigenstrat coverage), `ug`, `hc`, `freebayes`, `angsd`; `genotyping_source` raw/trimmed/pmd/rescaled is routed through canonical `results/genotyping_input/{sample}.bam` with upstream guards; `run_multivcfanalyzer`, `run_vcf2genome`, `run_bcftools_stats` gate downstream genotyping outputs |
+| `run_sexdeterrmine`, `run_mtnucratio`, `run_nuclear_contamination`, `run_bedtools_coverage` | optional QC branches; `run_sexdeterrmine` consumes the trimmed BAM when `run_trim_bam=true` and `udg_type` is none/half |
+| endorSpy (unconditional) | runs on `samtools_flagstat` output like upstream; with `run_bam_filtering=true` `endor_spy_filtered` passes pre- and post-filter flagstats to bundled `scripts/endorS.py` for `endogenous_dna` and `endogenous_dna_post`; its MultiQC JSON is always staged |
 | `run_metagenomic_screening`, `run_maltextract` | unmapped-read filtering (`bam_unmapped_type=fastq`), bbduk entropy filter, Kraken2 or MALT classification, optional MaltExtract evaluation |
 
 Documented limitations and deviations:
@@ -523,8 +537,27 @@ Documented limitations and deviations:
   ported; all rule outputs are declared under `results/` in the engine
   workdir, so `--arg out_dir=...` does not relocate them (no `publishDir`).
 - **Helpers:** the default path is fully provided by `envs/eager.yaml`.
-  Optional `endor_spy` (`endorS.py`) and host-removal `extract_map_reads.py`
-  resolve their upstream helpers from `PATH` and fail fast when absent.
+  Upstream helper scripts (`scripts/endorS.py`,
+  `scripts/extract_map_reads.py`, `scripts/print_x_contamination.py`,
+  `scripts/parse_snp_cov.py`, `scripts/kraken_parse.py`,
+  `scripts/merge_kraken_res.py`) are bundled verbatim under their MIT
+  licenses (see NOTICE.md) and invoked directly; no helper is resolved from
+  the external `PATH`.
+- **Environment spec:** `envs/eager.yaml` uses the upstream
+  `environment.yml` top-level pins. It is not a full transitive lock, so conda
+  may resolve sub-dependencies differently across solves; pin/export a lock
+  for bit-exact environment reproduction.
+- **Genotyping input staging:** upstream passes the selected BAM path directly
+  into the genotyping processes; the port stages it as a hard link (copy
+  fallback) at the canonical declared path `results/genotyping_input/{sample}.bam`
+  together with its adjacent `.bam.bai` index (hard-linked/copied from the
+  source BAM's index, with a `samtools index` fallback that honors
+  `large_ref`), so every genotyping tool and indexed-BAM consumer uses the
+  same canonical pair. Upstream 2.5.3 routes both
+  `raw` and `trimmed` through the bamutils channel, so with `run_trim_bam=true`
+  and `udg_type` none/half the trimmed BAM is genotyped even when
+  `genotyping_source=raw`; `udg_type=full` leaves it untrimmed. The port
+  mirrors this upstream behavior exactly.
 - **Resources:** upstream labels are baked in (`sc_tiny` 1 CPU/1 GB,
   `sc_small` 1/4 GB, `sc_medium` 1/8 GB, `mc_small` 2/4 GB, `mc_medium`
   4/8 GB, default 1 CPU/7 GB/24 h) with identical JVM heaps.
@@ -573,9 +606,9 @@ Ported from **[nf-core/eager](https://github.com/nf-core/eager)**, version
 `2.5.3` (MIT license), commit
 `3f9d64ced5e287391bcd5517a0c40153a01268e5`. The port runs its default
 processing path in one conda environment (`environment = { conda =
-"envs/eager.yaml" }`) with the same pinned tool versions as upstream's
-`nfcore/eager:2.5.3` container. Optional helper-based branches resolve their
-upstream helper from `PATH` and fail fast when absent (see **Tools** above).
+"envs/eager.yaml" }`) with the same top-level package pins as upstream's
+`nfcore/eager:2.5.3` environment (not a full transitive lock). Upstream
+helpers are bundled verbatim in `scripts/` (see **Tools** above).
 Created 2026-08-15; this workflow may lag behind upstream releases. See
 [NOTICE.md](NOTICE.md) for attribution.
 

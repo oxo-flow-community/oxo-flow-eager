@@ -28,7 +28,9 @@ LICENSE.upstream. (Apache-2.0 §4(d): attribution notices from the
 Source form must be retained.)
 
 Bundled upstream assets kept under their MIT license: scripts/parse_snp_cov.py
-(copyright Thiseas C. Lamnidis), scripts/kraken_parse.py, scripts/merge_kraken_res.py,
+(copyright Thiseas C. Lamnidis), scripts/endorS.py (copyright Aida Andrades Valtueña),
+scripts/extract_map_reads.py (copyright Maxime Borry),
+scripts/kraken_parse.py, scripts/merge_kraken_res.py,
 scripts/print_x_contamination.py (copyright Thiseas C. Lamnidis),
 assets/multiqc_config.yaml, assets/nf-core_eager_logo_outline_drop.png,
 and assets/angsd_resources/HapMapChrX.gz (upstream angsd 0.931 reference

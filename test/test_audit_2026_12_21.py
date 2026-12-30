@@ -250,7 +250,7 @@ def multiqc_branch_staging_tests(sb):
         "pileupcaller_bedfile=pileup.bed", "pileupcaller_snpfile=pileup.snp",
         "single_stranded=true",
         "run_sexdeterrmine=true", "run_mtnucratio=true",
-        "run_nuclear_contamination=true", "run_endor_spy=true",
+        "run_nuclear_contamination=true",
         "damage_calculation_tool=mapdamage",
         samples="first:2", jobs=2,
         target="multiqc", env_extra={"STUB_BAM_HAS_MT": "1"},
@@ -467,6 +467,7 @@ def multiqc_shell_fail_closed_tests(sb):
             "results/preseq/S1_PE.mapped.preseq",
             "results/qualimap/S1_rmdup_bamqc/qualimapReport.html",
             "results/deduplication/S1/S1_rmdup.metrics",
+            "results/endorspy/S1_endogenous_dna_mqc.json",
         ]
         for rel in files:
             p = root / rel

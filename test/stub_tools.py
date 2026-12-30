@@ -98,6 +98,14 @@ def opt_value(args, names):
     return None
 
 
+def require_bai(path, tool):
+    """Fail like real indexed-BAM consumers when the adjacent .bai is absent."""
+    bai = Path(str(path) + ".bai")
+    if not bai.exists() or bai.stat().st_size == 0:
+        print(f"stub {tool}: BAM index missing/empty {bai}", file=sys.stderr)
+        sys.exit(1)
+
+
 def write(path, text):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -186,7 +194,24 @@ def do_samtools(args):
         else:
             sys.stdout.write(data)
     elif sub == "flagstat":
-        print(f"FLAGSTAT|{rest[-1]}|0 + 0 in total")
+        bam = rest[-1]
+        if stub_env("STUB_FLAGSTAT_BAD") == "1":
+            print("not a samtools flagstat report")
+            return
+        if "filtered" in bam:
+            print("50 + 0 in total (QC-passed reads + QC-failed reads)")
+            print("0 + 0 secondary")
+            print("0 + 0 supplementary")
+            print("0 + 0 duplicates")
+            print("30 + 0 mapped (60.00% : N/A)")
+            print("20 + 0 unmapped")
+        else:
+            print("100 + 0 in total (QC-passed reads + QC-failed reads)")
+            print("0 + 0 secondary")
+            print("0 + 0 supplementary")
+            print("0 + 0 duplicates")
+            print("60 + 0 mapped (60.00% : N/A)")
+            print("40 + 0 unmapped")
     elif sub == "view":
         if "-H" in rest:
             print("@HD\tVN:1.6\tSO:coordinate")
@@ -283,6 +308,7 @@ def do_samtools(args):
                 print(f"stub samtools mpileup: positional input is not a valid BAM: {b}",
                       file=sys.stderr)
                 sys.exit(1)
+            require_bai(b, "samtools mpileup")
         print("MPILEUP|ref=" + ref + "|bams=" + ",".join(bams) + "|" + " ".join(rest))
     else:
         print(f"stub samtools: unsupported subcommand {sub}", file=sys.stderr)
@@ -307,6 +333,8 @@ def do_picard(args):
         if inp and not Path(inp).exists():
             print(f"stub picard AddOrReplaceReadGroups: input missing {inp}", file=sys.stderr)
             sys.exit(1)
+        if inp:
+            require_bai(inp, "picard AddOrReplaceReadGroups")
         write(out, f"ADDORREPLACEREADGROUPS|{inp}|{' '.join(args)}\n")
     else:
         print("stub picard: unsupported subcommand", file=sys.stderr)
@@ -570,17 +598,6 @@ def do_multiqc(args):
     write("multiqc_plots/plot.png", "MULTIQC_PLOT\n")
 
 
-def do_extract_map_reads(args):
-    bam = args[0]
-    fq1 = args[1]
-    fq2 = opt_value(args, ["-rev"])
-    of = opt_value(args, ["-of"])
-    orv = opt_value(args, ["-or"])
-    mode = opt_value(args, ["-m"])
-    write(of, f"HOSTREMOVED_FWD|{bam}|{fq1}|{mode}\n")
-    write(orv, f"HOSTREMOVED_REV|{bam}|{fq2}|{mode}\n")
-
-
 def do_pileupcaller(args):
     snp = opt_value(args, ["-f"])
     if snp and not Path(snp).exists():
@@ -643,9 +660,11 @@ def do_gatk3(args):
 def do_gatk(args):
     out = opt_value(args, ["-O"])
     inp = opt_value(args, ["-I"])
-    if "HaplotypeCaller" in args and inp and not Path(inp).exists():
-        print(f"stub gatk: input missing {inp}", file=sys.stderr)
-        sys.exit(1)
+    if "HaplotypeCaller" in args and inp:
+        if not Path(inp).exists():
+            print(f"stub gatk: input missing {inp}", file=sys.stderr)
+            sys.exit(1)
+        require_bai(inp, "gatk HaplotypeCaller")
     write(out, f"VCF|HC|{inp}|{' '.join(args)}\n")
 
 
@@ -659,6 +678,8 @@ def do_freebayes(args):
     if bam and not Path(bam).exists():
         print(f"stub freebayes: input missing {bam}", file=sys.stderr)
         sys.exit(1)
+    if bam:
+        require_bai(bam, "freebayes")
     print(f"VCF|FREEBAYES|{bam}|ref={ref}|{' '.join(args)}")
 
 
@@ -670,6 +691,7 @@ def do_angsd(args):
         if not bam or not Path(bam).exists():
             print(f"stub angsd counts: BAM missing {bam}", file=sys.stderr)
             sys.exit(1)
+        require_bai(bam, "angsd counts")
         if "1" not in args or "-doCounts" not in args or "-iCounts" not in args:
             print(f"stub angsd counts: expected -doCounts 1 -iCounts 1: {args}", file=sys.stderr)
             sys.exit(1)
@@ -680,9 +702,15 @@ def do_angsd(args):
         print(f"stub angsd: bam filelist missing {bamfile}", file=sys.stderr)
         sys.exit(1)
     bamlist = Path(bamfile).read_text()
-    if not bamlist.strip():
+    bans = [line.strip() for line in bamlist.splitlines() if line.strip()]
+    if not bans:
         print(f"stub angsd: empty bam filelist {bamfile}", file=sys.stderr)
         sys.exit(1)
+    for bam in bans:
+        if not Path(bam).exists():
+            print(f"stub angsd: BAM in filelist missing {bam}", file=sys.stderr)
+            sys.exit(1)
+        require_bai(bam, "angsd")
     write(f"{out}.arg", f"ANGSD_ARG|{out}|filelist={bamfile}|{bamlist.strip()}|{' '.join(args)}\n")
     write_gz(f"{out}.glf.gz", f"ANGSD_GLF|{out}|filelist={bamfile}\n")
 
@@ -798,22 +826,6 @@ def do_contamination(args):
     print("We have nSNP sites: 100, total", file=sys.stderr)
     print("Method1  new_llh a:0 b:0.01 c:0.02 d:0.03 e:0.04", file=sys.stderr)
     print("Method2  new_llh a:0 b:0.05 c:0.06 d:0.07 e:0.08", file=sys.stderr)
-
-
-def do_endors(args):
-    name = opt_value(args, ["-n"]) or "sample"
-    pos = positional(args, {"-o", "-n"})
-    stats = pos[0] if pos else "?"
-    if stats != "?" and not Path(stats).exists():
-        print(f"stub endorS.py: stats missing {stats}", file=sys.stderr)
-        sys.exit(1)
-    mode = stub_env("STUB_ENDOR_MODE") or "ok"
-    if mode == "zero":
-        return
-    write(
-        f"{name}_endogenous_dna_mqc.json",
-        json.dumps({"id": "endorSpy", "name": name, "stats": stats}) + "\n",
-    )
 
 
 def do_bam(args):
@@ -1022,7 +1034,6 @@ HANDLERS = {
     "damageprofiler": do_damageprofiler,
     "qualimap": do_qualimap,
     "multiqc": do_multiqc,
-    "extract_map_reads.py": do_extract_map_reads,
     "pileupCaller": do_pileupcaller,
     "eigenstrat_snp_coverage": do_eigenstrat,
     "bgzip": do_bgzip,
@@ -1035,7 +1046,6 @@ HANDLERS = {
     "bcftools": do_bcftools,
     "mtnucratio": do_mtnucratio,
     "contamination": do_contamination,
-    "endorS.py": do_endors,
     "bam": do_bam,
     "bedtools": do_bedtools,
     "bbduk.sh": do_bbduk,

@@ -441,37 +441,54 @@ def scratch_tests(sb):
     )
     tb.ok(not out.exists(), "bedtools failure must remove stale output")
 
-    # endor_spy: PATH helper (no /opt/conda absolute path), real output contract.
+    # endor_spy: unconditional bundled-repo helper, real numeric output contract.
     sb.clean()
-    res, calls = sb.run(
-        "run_endor_spy=true",
-        target="endor_spy_cohort_S1",
-        label="endor_spy PATH helper",
-    )
-    if res.returncode == 0:
-        out = sb.path("results/endorspy/S1_endogenous_dna_mqc.json")
-        tb.ok(
-            out.exists() and '"id": "endorSpy"' in out.read_text(),
-            "endor_spy must publish endorS.py's *_endogenous_dna_mqc.json",
+    sb_dir = Path(tempfile.mkdtemp(prefix="eager-endorspy-tmp-"))
+    try:
+        res, calls = sb.run(
+            target="endor_spy_cohort_S1",
+            env_extra={"TMPDIR": str(sb_dir)},
+            label="endor_spy bundled helper",
         )
-        ec = tb.calls_of(calls, "endorS.py")
-        tb.ok(len(ec) == 1, "endor_spy must invoke endorS.py from PATH")
-        tb.ok(
-            ec and not Path(ec[0]["cwd"]).exists(),
-            "endor_spy must remove its per-sample scratch dir after success",
+        if res.returncode == 0:
+            out = sb.path("results/endorspy/S1_endogenous_dna_mqc.json")
+            data = json.loads(out.read_text()) if out.exists() else {}
+            tb.ok(
+                data.get("id") == "endorSpy"
+                and data.get("data", {}).get("S1", {}).get("endogenous_dna") == 60.0
+                and "endogenous_dna_post" not in data.get("data", {}).get("S1", {}),
+                f"endor_spy must publish endorS.py numeric pre-filter output: {data}",
+            )
+            tb.ok(
+                data.get("pconfig", {}).get("endogenous_dna", {}).get("max") == 100
+                and "endogenous_dna_post" not in data.get("pconfig", {}),
+                f"endor_spy single-file pconfig wrong: {data.get('pconfig')}",
+            )
+            tb.ok(
+                not any(p.is_dir() for p in sb_dir.iterdir()),
+                f"endor_spy must remove its per-sample scratch dir after success: {list(sb_dir.iterdir())}",
+            )
+        # Stale declared output must be cleared when the real helper rejects bad input.
+        sb.clean()
+        stale = sb.path("results/endorspy/S1_endogenous_dna_mqc.json")
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text('{"STALE": true}\n')
+        res, _ = sb.run(
+            target="endor_spy_cohort_S1",
+            env_extra={"STUB_FLAGSTAT_BAD": "1", "TMPDIR": str(sb_dir)},
+            expect=1,
+            label="endor_spy bad flagstat",
         )
-    sb.clean()
-    res, _ = sb.run(
-        "run_endor_spy=true",
-        target="endor_spy_cohort_S1",
-        env_extra={"STUB_ENDOR_MODE": "zero"},
-        expect=1,
-        label="endor_spy zero output",
-    )
-    tb.ok(
-        not sb.path("results/endorspy/S1_endogenous_dna_mqc.json").exists(),
-        "endor_spy zero output must fail closed without declared output",
-    )
+        tb.ok(
+            not stale.exists(),
+            "endor_spy invalid flagstat input must fail closed without stale declared output",
+        )
+        tb.ok(
+            not any(p.is_dir() for p in sb_dir.iterdir()),
+            f"endor_spy must remove its scratch dir on failure too: {list(sb_dir.iterdir())}",
+        )
+    finally:
+        shutil.rmtree(sb_dir, ignore_errors=True)
 
     # kraken: tar.gz DB unpack isolated in scratch; both samples parallel;
     # parse chain executed with real scripts/kraken_parse.py.
