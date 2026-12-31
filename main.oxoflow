@@ -784,6 +784,14 @@ input_groups = [
 output = ["results/lanemerging/{sample}_R2_lanemerged.fq.gz"]
 shell = '''
 set -euo pipefail
+if [ "{config.bam}" = "true" ]; then
+  echo "[oxo-flow-eager] error: upstream 'bam' flag is not supported; use bam_input=true with input_bam=<path>." >&2
+  exit 1
+fi
+if [ -n "{config.input}" ]; then
+  echo "[oxo-flow-eager] error: upstream 'input' is not supported; use raw_reads_dir=<dir> (FASTQ) or bam_input=true + input_bam=<path> (BAM)." >&2
+  exit 1
+fi
 if [ "{config.single_end}" = "true" ]; then
   echo "[oxo-flow-eager] error: single_end=true is not supported (this port is paired-end only; set single_end=false)." >&2
   exit 1

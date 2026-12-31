@@ -93,6 +93,21 @@ NEW_TWIN_RULES = {
     "genotyping_ug_rg_keep_realign",
     "vcf2genome_named_outfile",
 }
+# Config-gated twin pairs: a consumer depending on the base must also depend on
+# the twin (same-output genotyping twins; vcf2genome's named-output twin).
+TWIN_PAIRS = {
+    "genotyping_ug": "genotyping_ug_keep_realign",
+    "genotyping_ug_rg": "genotyping_ug_rg_keep_realign",
+    "vcf2genome": "vcf2genome_named_outfile",
+}
+INPUT_START_RULES = {
+    "input_reads_raw", "input_reads_lanemerge", "input_reads_convert",
+    "lanemerge", "lanemerge_r2", "convert_bam", "indexinputbam",
+}
+ALIAS_GUARD_MESSAGES = (
+    "upstream 'bam' flag is not supported",
+    "upstream 'input' is not supported",
+)
 UNPORTED_DISPOSITIONS = (
     "not applicable", "mapped to the port keys", "unsupported",
     "not ported", "ignored with engine warning",
@@ -358,6 +373,86 @@ def validate_docs(main_text, rules_text, readme_text, manifest, metadata,
         if key in P3_UPSTREAM_DEFAULTS and not key_referenced(wf_text, key):
             errors.append(f"P3 parameter {key} is documented but not wired in workflow")
 
+    # Twin-pair and genotyping-VCF consumer dependency guards.
+    try:
+        import tomllib
+        parsed_rules = []
+        for label, text in (("main.oxoflow", main_text),
+                            ("rules/branches.oxoflow", rules_text)):
+            try:
+                parsed_rules.extend(tomllib.loads(text).get("rules", []))
+            except Exception as exc:  # pragma: no cover - parser failure
+                errors.append(f"{label} is not valid TOML for rule parsing: {exc}")
+    except ImportError:  # pragma: no cover - Python >= 3.11 required
+        parsed_rules = None
+    if parsed_rules is not None:
+        rules_by_name = {}
+        for rule in parsed_rules:
+            name = rule.get("name", "")
+            if name in rules_by_name:
+                errors.append(f"duplicate workflow rule name: {name}")
+            rules_by_name[name] = rule
+        for base, twin in sorted(TWIN_PAIRS.items()):
+            missing = [n for n in (base, twin) if n not in rules_by_name]
+            if missing:
+                errors.append(f"twin pair {base}->{twin} missing rule(s): {missing}")
+        gvcf_re = re.compile(r"results/genotyping/[^\n\"']*\.vcf(?:\.gz)?")
+        genotyping_vcf_producers = {
+            name for name, rule in rules_by_name.items()
+            if any(gvcf_re.search(str(out)) for out in rule.get("output", []) or [])
+        }
+        for name in sorted(rules_by_name):
+            rule = rules_by_name[name]
+            deps = set(rule.get("depends_on", []) or [])
+            for base, twin in sorted(TWIN_PAIRS.items()):
+                if base in deps and twin not in deps:
+                    errors.append(
+                        f"rule {name} depends_on twin-pair base {base} but lacks "
+                        f"twin {twin}")
+            if name in genotyping_vcf_producers:
+                continue
+            read_inputs = [str(x) for x in (rule.get("input", []) or [])]
+            read_inputs += [str(e.get("pattern", ""))
+                            for e in (rule.get("expand_inputs", []) or [])]
+            shell = rule.get("shell", "") or ""
+            read_inputs += [line for line in shell.splitlines()
+                            if not line.lstrip().startswith("#")]
+            if not any(gvcf_re.search(x) for x in read_inputs):
+                continue
+            missing = sorted(genotyping_vcf_producers - deps)
+            if missing:
+                errors.append(
+                    f"genotyping VCF consumer {name} lacks depends_on "
+                    f"producer(s): {missing}")
+
+        # Every raw-input-start rule must carry both bam/input fail-fast aliases.
+        guarded = {
+            name for name, rule in rules_by_name.items()
+            if all(msg in (rule.get("shell", "") or "")
+                   for msg in ALIAS_GUARD_MESSAGES)
+        }
+        candidates = {
+            name for name, rule in rules_by_name.items()
+            if rule.get("input_groups") or name.startswith("input_reads")
+            or name in {"convert_bam", "indexinputbam"}
+        }
+        if candidates != INPUT_START_RULES:
+            errors.append(
+                f"input-start rule set {sorted(candidates)} != expected "
+                f"{sorted(INPUT_START_RULES)}")
+        for name in sorted(candidates - guarded):
+            errors.append(
+                f"input-start rule {name} lacks bam/input alias fail-fast guard")
+        for name in sorted(guarded - candidates):
+            errors.append(
+                f"guarded alias rule {name} is not an input-start rule")
+        for name, rule in sorted(rules_by_name.items()):
+            shell = rule.get("shell", "") or ""
+            has = [msg in shell for msg in ALIAS_GUARD_MESSAGES]
+            if any(has) and not all(has):
+                errors.append(
+                    f"rule {name} has an incomplete bam/input alias guard pair")
+
     # Bundled helper provenance / checksum / invocation.
     sha = hashlib.sha256(helper_bytes).hexdigest()
     if sha != HELPER_SHA256:
@@ -561,6 +656,31 @@ def static_tests():
         readme=readme_text.replace(
             "| `out_dir` | \"results\" | directory; accepted no-op (not ported)",
             "| `out_dir` | \"results\" | directory; wired"))
+    # Consumer missing the keep_realign twin producer dependency.
+    mutate_and_expect(
+        "genotyping VCF consumer missing twin dependency",
+        "genotyping VCF consumer bcftools_stats lacks depends_on",
+        rules=rules_text.replace(
+            'depends_on = [\n    "genotyping_ug", "genotyping_ug_keep_realign",\n',
+            'depends_on = [\n', 1))
+    # depends_on twin-pair base without its twin.
+    mutate_and_expect(
+        "depends_on twin-pair base without twin",
+        "depends_on twin-pair base vcf2genome but lacks twin",
+        rules=rules_text.replace(
+            'name = "genotyping_hc"\n',
+            'name = "genotyping_hc"\ndepends_on = ["vcf2genome"]\n', 1))
+    # Missing alias fail-fast guard on lanemerge_r2.
+    lanemerge_r2_idx = main_text.index('name = "lanemerge_r2"')
+    lr2_head, lr2_tail = main_text[:lanemerge_r2_idx], main_text[lanemerge_r2_idx:]
+    lr2_tail = lr2_tail.replace(
+        "upstream 'bam' flag is not supported", "bam is unsupported", 1)
+    lr2_tail = lr2_tail.replace(
+        "upstream 'input' is not supported", "input is unsupported", 1)
+    mutate_and_expect(
+        "input-start rule missing bam/input alias guards",
+        "input-start rule lanemerge_r2 lacks bam/input alias fail-fast guard",
+        main=lr2_head + lr2_tail)
 
 
 # ---------------------------------------------------------------------------
@@ -1719,6 +1839,155 @@ def additional_vcf_tests(sb):
 
 
 # ---------------------------------------------------------------------------
+# 7b. Full-workflow parallel (-j 4) regression tests for new branches
+# ---------------------------------------------------------------------------
+
+def full_workflow_parallel_tests(sb):
+    print("== executed full-workflow -j 4 tests (bcftools_stats, twins, named output, extras) ==")
+    clear_ext(sb)
+    extras = sb.path("ext/extras")
+    extras.mkdir(parents=True, exist_ok=True)
+    write_gz_text(extras / "extra1.vcf.gz", "EXTRA1_HEADER\n")
+    (extras / "extra2.vcf").write_text("EXTRA2_HEADER\n", encoding="utf-8")
+
+    def stats_ok(sample):
+        p = sb.path(f"results/bcftools/stats/{sample}.vcf.stats")
+        if not p.exists() or p.stat().st_size == 0:
+            return False
+        txt = tb.read_text_any(p)
+        return "BCFTOOLS|" in txt and f"{sample}.unifiedgenotyper.vcf.gz" in txt
+
+    def realign_ok(sample):
+        bam = sb.path(f"results/genotyping/{sample}.realign.bam")
+        bai = sb.path(f"results/genotyping/{sample}.realign.bam.bai")
+        vcf = sb.path(f"results/genotyping/{sample}.unifiedgenotyper.vcf.gz")
+        return (bam.exists() and bai.exists() and vcf.exists()
+                and tb.read_text_any(bam).startswith("REALIGNED_BAM|")
+                and f"{sample}.realign.bam" in tb.read_text_any(bai))
+
+    # 1) Default UG + keep_realign at -j 4 with default-on bcftools_stats.
+    sb.clean()
+    res, _ = sb.run("run_genotyping=true", "genotyping_tool=ug",
+                    "gatk_ug_keep_realign_bam=true", jobs=4,
+                    label="full -j4 UG keep_realign")
+    if res.returncode == 0:
+        ok(realign_ok("S1"),
+           "full -j4 UG keep_realign must produce realign BAM/BAI + VCF")
+        ok(stats_ok("S1"),
+           "full -j4 UG keep_realign must run default-on bcftools_stats after the twin")
+
+    # 2) UG + run_multivcfanalyzer (RG twin) at -j 4, two samples.
+    sb.clean()
+    res, _ = sb.run("run_genotyping=true", "genotyping_tool=ug",
+                    "run_multivcfanalyzer=true",
+                    "gatk_ug_keep_realign_bam=true", samples="first:2", jobs=4,
+                    label="full -j4 UG RG keep_realign MVA")
+    if res.returncode == 0:
+        ok(realign_ok("S1") and realign_ok("S2"),
+           "full -j4 MVA keep_realign must keep realign BAM/BAI for both samples")
+        for s in ("S1", "S2"):
+            ok(stats_ok(s),
+               f"full -j4 MVA keep_realign bcftools_stats missing for {s}")
+        snp = sb.path("results/multivcfanalyzer/snpTable.tsv.gz")
+        txt = tb.read_text_any(snp) if snp.exists() else ""
+        ok("S1.unifiedgenotyper.vcf=" in txt and "S2.unifiedgenotyper.vcf=" in txt,
+           f"full -j4 MVA keep_realign snpTable missing sample VCFs: {txt[:600]}")
+
+    # 3) UG + run_vcf2genome (default output names) at -j 4.
+    sb.clean()
+    res, _ = sb.run("run_genotyping=true", "genotyping_tool=ug",
+                    "run_vcf2genome=true", "gatk_ug_keep_realign_bam=true",
+                    jobs=4, label="full -j4 UG keep_realign vcf2genome")
+    if res.returncode == 0:
+        out = sb.path("results/consensus_sequence")
+        for name in ("S1.fasta.gz", "S1.fasta_refmod.fasta.gz",
+                     "S1.fasta_uncertainty.fasta.gz"):
+            p = out / name
+            ok(p.exists() and p.stat().st_size > 0,
+               f"full -j4 keep_realign vcf2genome missing {name}")
+        first = tb.read_text_any(out / "S1.fasta.gz").splitlines()
+        ok(first and first[0] == ">S1",
+           f"full -j4 keep_realign vcf2genome header wrong: {first[:2]}")
+        ok(stats_ok("S1"),
+           "full -j4 keep_realign vcf2genome must still run bcftools_stats")
+
+    # 4) Full workflow -j 4 for vcf2genome_outfile (named twin).
+    sb.clean()
+    res, _ = sb.run("run_genotyping=true", "genotyping_tool=ug",
+                    "run_vcf2genome=true", "vcf2genome_outfile=myout",
+                    jobs=4, label="full -j4 vcf2genome_named_outfile")
+    if res.returncode == 0:
+        out = sb.path("results/consensus_sequence")
+        for name in ("S1_myout.fasta.gz", "S1_myout.fasta_refmod.fasta.gz",
+                     "S1_myout.fasta_uncertainty.fasta.gz"):
+            p = out / name
+            ok(p.exists() and p.stat().st_size > 0,
+               f"full -j4 named vcf2genome missing {name}")
+        first = tb.read_text_any(out / "S1_myout.fasta.gz").splitlines()
+        ok(first and first[0] == ">S1",
+           f"full -j4 named vcf2genome header wrong: {first[:2]}")
+        ok(not (out / "S1.fasta.gz").exists(),
+           "full -j4 named vcf2genome must not publish default output names")
+
+    # 5) Full workflow -j 4 for additional_vcf_files + multivcfanalyzer.
+    sb.clean()
+    res, _ = sb.run("run_genotyping=true", "genotyping_tool=ug",
+                    "run_multivcfanalyzer=true",
+                    "additional_vcf_files=ext/extras/*.vcf*",
+                    samples="first:2", jobs=4,
+                    label="full -j4 additional_vcf_files MVA")
+    if res.returncode == 0:
+        snp = sb.path("results/multivcfanalyzer/snpTable.tsv.gz")
+        txt = tb.read_text_any(snp) if snp.exists() else ""
+        ok("extra1.vcf=EXTRA1_HEADER" in txt
+           and "extra2.vcf=EXTRA2_HEADER" in txt,
+           f"full -j4 additional_vcf_files extras missing: {txt[:600]}")
+        ok("S1.unifiedgenotyper.vcf=" in txt and "S2.unifiedgenotyper.vcf=" in txt,
+           "full -j4 additional_vcf_files lost sample VCFs")
+        ok(stats_ok("S1") and stats_ok("S2"),
+           "full -j4 additional_vcf_files must still run bcftools_stats")
+
+    # Mutation: drop the keep_realign twins from bcftools_stats depends_on;
+    # the -j 4 full workflow must fail on the missing VCF race.
+    print("== executed full-workflow mutation check (bcftools_stats twin deps) ==")
+    saved = save_workflow_files(sb)
+    try:
+        rules_path = sb.path("rules/branches.oxoflow")
+        text = rules_path.read_text(encoding="utf-8")
+        idx = text.index('name = "bcftools_stats"')
+        head, tail = text[:idx], text[idx:]
+        old_dep = ('depends_on = [\n'
+                   '    "genotyping_ug", "genotyping_ug_keep_realign",\n'
+                   '    "genotyping_ug_rg", "genotyping_ug_rg_keep_realign",\n'
+                   '    "genotyping_hc", "genotyping_freebayes",\n'
+                   ']')
+        if old_dep not in tail:
+            raise AssertionError("bcftools_stats depends_on anchor not found")
+        tail = tail.replace(
+            old_dep,
+            'depends_on = ["genotyping_ug", "genotyping_ug_rg", '
+            '"genotyping_hc", "genotyping_freebayes"]', 1)
+        rules_path.write_text(head + tail, encoding="utf-8")
+        sb.clean()
+        res, _ = sb.run("run_genotyping=true", "genotyping_tool=ug",
+                        "gatk_ug_keep_realign_bam=true", jobs=4, expect=1,
+                        label="mutation -j4 bcftools_stats missing twins")
+        ok("genotyping VCF missing/empty for bcftools_stats" in res.stdout,
+           "mutation removing bcftools_stats twin deps was not caught by -j4 run")
+    finally:
+        restore_workflow_files(sb, saved)
+
+    # Reversion: restoring the deps makes the same -j 4 workflow pass again.
+    sb.clean()
+    res, _ = sb.run("run_genotyping=true", "genotyping_tool=ug",
+                    "gatk_ug_keep_realign_bam=true", jobs=4,
+                    label="reversion -j4 bcftools_stats twins restored")
+    if res.returncode == 0:
+        ok(realign_ok("S1") and stats_ok("S1"),
+           "restored twin deps must make -j4 workflow produce realign + stats")
+
+
+# ---------------------------------------------------------------------------
 # 8. Unported upstream overrides warn explicitly; planning gates
 # ---------------------------------------------------------------------------
 
@@ -1737,28 +2006,33 @@ def unported_and_plan_tests(sb):
     # `bam`/`input` prefix declared keys so the engine's substring-based
     # unknown-key warning misses them; the declared aliases must fail fast
     # explicitly instead of being silently accepted.
-    alias_cases = [
-        ("bam flag raw", "input_reads_raw", ["bam=true"],
-         "upstream 'bam' flag is not supported"),
-        ("input alias raw", "input_reads_raw", ["input=legacy.tsv"],
-         "upstream 'input' is not supported"),
-        ("bam flag bam-input", "indexinputbam",
-         ["bam_input=true", "input_bam=test/fixtures/bam/S1.bam", "bam=true"],
-         "upstream 'bam' flag is not supported"),
-        ("input alias convert", "convert_bam",
+    input_start_cases = [
+        ("input_reads_raw", "input_reads_raw_cohort_S1", []),
+        ("input_reads_lanemerge", "input_reads_lanemerge_cohort_S1",
+         ["run_lanemerge=true"]),
+        ("input_reads_convert", "input_reads_convert_cohort_S1",
          ["bam_input=true", "run_convertinputbam=true",
-          "input_bam=test/fixtures/bam/S1.bam", "input=legacy.tsv"],
-         "upstream 'input' is not supported"),
-        ("input alias lanemerge", "input_reads_lanemerge",
-         ["run_lanemerge=true", "input=legacy.tsv"],
-         "upstream 'input' is not supported"),
+          "input_bam=test/fixtures/bam/S1.bam"]),
+        ("lanemerge", "lanemerge_S1", ["run_lanemerge=true"]),
+        ("lanemerge_r2", "lanemerge_r2_S1", ["run_lanemerge=true"]),
+        ("convert_bam", "convert_bam_cohort_S1",
+         ["bam_input=true", "run_convertinputbam=true",
+          "input_bam=test/fixtures/bam/S1.bam"]),
+        ("indexinputbam", "indexinputbam_cohort_S1",
+         ["bam_input=true", "input_bam=test/fixtures/bam/S1.bam"]),
     ]
-    for label, target, overrides, message in alias_cases:
-        sb.clean()
-        res, _ = sb.run(*overrides, target=target, expect=1,
-                        label=f"alias guard {label}")
-        ok(message in res.stdout,
-           f"alias guard {label} must fail fast with {message!r}")
+    alias_specs = [
+        ("bam=true", "upstream 'bam' flag is not supported"),
+        ("input=legacy.tsv", "upstream 'input' is not supported"),
+    ]
+    for rule_name, target, base_overrides in input_start_cases:
+        for alias_override, message in alias_specs:
+            sb.clean()
+            label = f"alias guard {rule_name} {alias_override}"
+            res, _ = sb.run(*base_overrides, alias_override, target=target,
+                            expect=1, label=label)
+            ok(message in res.stdout,
+               f"{label} must fail fast with {message!r}")
 
     sb.clean()
     res, _ = sb.run("bwa_index=prebuilt/index", target="input_reads_raw_cohort_S1",
@@ -1834,6 +2108,7 @@ def main():
         keep_realign_tests(sb)
         vcf2genome_tests(sb)
         additional_vcf_tests(sb)
+        full_workflow_parallel_tests(sb)
         unported_and_plan_tests(sb)
     finally:
         sb.close()

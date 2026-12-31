@@ -1512,7 +1512,11 @@ time_limit = "24h"
 name = "bcftools_stats"
 description = "bcftools stats on the genotyping VCF (upstream bcftools_stats)"
 when = "config.run_bcftools_stats && config.run_genotyping && (config.genotyping_tool == 'ug' || config.genotyping_tool == 'hc' || config.genotyping_tool == 'freebayes')"
-depends_on = ["genotyping_ug", "genotyping_ug_rg", "genotyping_hc", "genotyping_freebayes"]
+depends_on = [
+    "genotyping_ug", "genotyping_ug_keep_realign",
+    "genotyping_ug_rg", "genotyping_ug_rg_keep_realign",
+    "genotyping_hc", "genotyping_freebayes",
+]
 input = []
 output = ["results/bcftools/stats/{sample}.vcf.stats"]
 shell = '''
@@ -1567,6 +1571,11 @@ time_limit = "8h"
 name = "vcf2genome"
 description = "Consensus FASTA from the UG VCF (upstream vcf2genome; default output name)"
 when = "config.run_vcf2genome && config.vcf2genome_outfile == ''"
+depends_on = [
+    "genotyping_ug", "genotyping_ug_keep_realign",
+    "genotyping_ug_rg", "genotyping_ug_rg_keep_realign",
+    "genotyping_hc", "genotyping_freebayes",
+]
 input = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
 output = [
     "results/consensus_sequence/{sample}.fasta.gz",
@@ -1623,6 +1632,11 @@ time_limit = "24h"
 name = "vcf2genome_named_outfile"
 description = "Consensus FASTA from the UG VCF with the upstream vcf2genome_outfile suffix ({sample}_<outfile>.fasta names)"
 when = "config.run_vcf2genome && config.vcf2genome_outfile != ''"
+depends_on = [
+    "genotyping_ug", "genotyping_ug_keep_realign",
+    "genotyping_ug_rg", "genotyping_ug_rg_keep_realign",
+    "genotyping_hc", "genotyping_freebayes",
+]
 input = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
 output = [
     "results/consensus_sequence/{sample}_{config.vcf2genome_outfile}.fasta.gz",
@@ -1693,6 +1707,11 @@ time_limit = "24h"
 name = "multivcfanalyzer"
 description = "MultiVCFAnalyzer over all samples (upstream multivcfanalyzer)"
 when = "config.run_genotyping && config.genotyping_tool == 'ug' && config.run_multivcfanalyzer && config.gatk_ploidy == 2"
+depends_on = [
+    "genotyping_ug", "genotyping_ug_keep_realign",
+    "genotyping_ug_rg", "genotyping_ug_rg_keep_realign",
+    "genotyping_hc", "genotyping_freebayes",
+]
 expand_inputs = [
     { pattern = "results/genotyping/{sample}.unifiedgenotyper.vcf.gz", variables = { sample = "config.multivcf_samples" } }
 ]

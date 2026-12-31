@@ -344,7 +344,7 @@ taxon/NCBI files; `run_mtnucratio` requires a reference with the `MT` contig
 | `complexity_filter_poly_g_min` | 10 | int; minimum poly-G length (bp) |
 | `clip_forward_adaptor` | "AGATCGGAAGAGCACACGTCTGAACTCCAGTCAC" | AdapterRemoval forward adapter sequence (5'->3') |
 | `clip_reverse_adaptor` | "AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGTA" | AdapterRemoval reverse adapter sequence (5'->3') |
-| `clip_adapters_list` | (empty) | path; AdapterRemoval adapter-list file (forward/reverse columns) overriding `clip_forward_adaptor`/`clip_reverse_adaptor` via `--adapter-list` in trim branches; ignored when `skip_trim=true` like upstream; missing/empty path fails fast |
+| `clip_adapters_list` | (empty) | path; AdapterRemoval adapter-list file (forward/reverse columns) overriding `clip_forward_adaptor`/`clip_reverse_adaptor` via `--adapter-list` in trim branches; not passed when `skip_trim=true` like upstream (the configured path is still validated fail-closed whenever non-empty); missing/empty path fails fast |
 | `clip_readlength` | 30 | int; minimum read length after clipping (bp) |
 | `clip_min_read_quality` | 20 | int; minimum base quality for clipping |
 | `skip_collapse` | false | bool; only false supported (true fails fast) |
@@ -644,11 +644,11 @@ Numbered upstream-parameter deviations (P3 audit):
    (upstream `checkIfExists` at launch) and passed only to Qualimap bamqc as
    `-gff`; on-target metrics remain in the Qualimap results directory and are
    not added to MultiQC, as upstream documents.
-3. `clip_adapters_list` is validated in both AdapterRemoval rules
-   (`adapter_removal`, `adapter_removal_fastp`) and passed as
-   `--adapter-list` only in the trimming branches; `skip_trim=true` still
-   passes `--adapter1 "" --adapter2 ""` and ignores the list, matching
-   upstream.
+3. `clip_adapters_list` is validated fail-closed in both AdapterRemoval rules
+   (`adapter_removal`, `adapter_removal_fastp`) whenever non-empty, even
+   with `skip_trim=true`, and passed as `--adapter-list` only in the trimming
+   branches; `skip_trim=true` still passes `--adapter1 "" --adapter2 ""` and
+   does not pass the list to AdapterRemoval, matching upstream.
 4. `bam_filter_minreadlength > 0` runs the bundled upstream
    `scripts/filter_bam_fragment_length.py` (`-a -l N -o <scratch>/<sample>`)
    in per-rule `mktemp` scratch for the ported `discard` and `fastq`
