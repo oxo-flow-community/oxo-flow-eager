@@ -408,6 +408,14 @@ input = ["{config.input_bam}"]
 output = ["results/convert_bam/{sample}_R1.fastq.gz", "results/convert_bam/{sample}_R2.fastq.gz"]
 shell = '''
 set -euo pipefail
+if [ "{config.bam}" = "true" ]; then
+  echo "[oxo-flow-eager] error: upstream 'bam' flag is not supported; use bam_input=true with input_bam=<path>." >&2
+  exit 1
+fi
+if [ -n "{config.input}" ]; then
+  echo "[oxo-flow-eager] error: upstream 'input' is not supported; use raw_reads_dir=<dir> (FASTQ) or bam_input=true + input_bam=<path> (BAM)." >&2
+  exit 1
+fi
 if [ "{config.single_end}" = "true" ]; then
   echo "[oxo-flow-eager] error: single_end=true is not supported (this port is paired-end only; set single_end=false)." >&2
   exit 1
@@ -464,6 +472,14 @@ output = [
 ]
 shell = '''
 set -euo pipefail
+if [ "{config.bam}" = "true" ]; then
+  echo "[oxo-flow-eager] error: upstream 'bam' flag is not supported; use bam_input=true with input_bam=<path>." >&2
+  exit 1
+fi
+if [ -n "{config.input}" ]; then
+  echo "[oxo-flow-eager] error: upstream 'input' is not supported; use raw_reads_dir=<dir> (FASTQ) or bam_input=true + input_bam=<path> (BAM)." >&2
+  exit 1
+fi
 if [ "{config.single_end}" = "true" ]; then
   echo "[oxo-flow-eager] error: single_end=true is not supported (this port is paired-end only; set single_end=false)." >&2
   exit 1
@@ -559,16 +575,21 @@ time_limit = "24h"
 # ------------------------------------------------------------------
 # B10  SAMTOOLS_FILTER — BAM filtering branch (params.run_bam_filtering).
 #      One rule consumes the canonical mapped BAM for every mapper. The
-#      minreadlength-0 branches 'discard' (default) and 'fastq' (the
-#      metagenomic-chain producer) are selected by bam_unmapped_type,
-#      exactly like upstream's if/else matrix; 'bam'/'both' fail fast.
-#      The 'discard' branch writes an EMPTY unmapped.fastq.gz placeholder
-#      (engine output-existence contract; never consumed). Stale rule-
-#      scoped outputs are cleared before filtering.
+#      'discard' (default) and 'fastq' (the metagenomic-chain producer)
+#      bam_unmapped_type branches are ported for both upstream
+#      minreadlength modes (0 and > 0); 'keep'/'bam'/'both' fail fast.
+#      With bam_filter_minreadlength > 0 the mapped-alignment stream is
+#      written to per-rule scratch, filtered with the bundled upstream
+#      helper scripts/filter_bam_fragment_length.py (-a -l N -o
+#      <scratch>/<sample>), validated and moved to the declared output
+#      before indexing, matching upstream's minlength branches for the
+#      ported types. The 'discard' branch writes an EMPTY unmapped.fastq.gz
+#      placeholder (engine output-existence contract; never consumed).
+#      Stale rule-scoped outputs are cleared before filtering.
 # ------------------------------------------------------------------
 [[rules]]
 name = "samtools_filter"
-description = "samtools view MAPQ filter (upstream samtools_filter; discard + fastq bam_unmapped_type branches, minreadlength-0)"
+description = "samtools view MAPQ filter + optional fragment-length filter (upstream samtools_filter; discard + fastq branches, minreadlength 0 or > 0)"
 when = "config.run_bam_filtering"
 input = ["results/mapping/bwa/{sample}_PE.mapped.bam"]
 output = [
@@ -588,35 +609,86 @@ rootpath() {
 mkdir -p results/samtools/filter
 rm -f results/samtools/filter/{sample}.filtered.bam results/samtools/filter/{sample}.filtered.bam.bai \
       results/samtools/filter/{sample}.unmapped.fastq.gz results/samtools/filter/{sample}.unmapped.bam
+MINLEN="{config.bam_filter_minreadlength}"
+case "$MINLEN" in
+  ''|*[!0-9]*)
+    echo "[oxo-flow-eager] error: bam_filter_minreadlength must be a non-negative integer, got '$MINLEN'." >&2
+    exit 1
+    ;;
+esac
 BAM="$(rootpath "{input[0]}")"
 PIGZ_THREADS=$(( {threads} - 1 ))
 if [ "$PIGZ_THREADS" -lt 1 ]; then PIGZ_THREADS=1; fi
+SCRATCH=""
+cleanup() {
+  rc=$?
+  if [ -n "$SCRATCH" ] && [ -d "$SCRATCH" ]; then
+    rm -rf -- "$SCRATCH"
+  fi
+  if [ "$rc" -ne 0 ]; then
+    rm -f results/samtools/filter/{sample}.filtered.bam results/samtools/filter/{sample}.filtered.bam.bai \
+          results/samtools/filter/{sample}.unmapped.fastq.gz results/samtools/filter/{sample}.unmapped.bam
+  fi
+}
+trap cleanup EXIT
+index_filtered() {
+  if [ "{config.large_ref}" = "true" ]; then
+    samtools index -c "results/samtools/filter/{sample}.filtered.bam" "results/samtools/filter/{sample}.filtered.bam.bai"
+  else
+    samtools index "results/samtools/filter/{sample}.filtered.bam"
+  fi
+  test -s "results/samtools/filter/{sample}.filtered.bam.bai"
+}
+filter_by_length() {
+  HELPER="$ROOT/scripts/filter_bam_fragment_length.py"
+  if [ ! -s "$HELPER" ]; then
+    echo "[oxo-flow-eager] error: bundled helper missing/empty: $HELPER" >&2
+    exit 1
+  fi
+  python3 "$HELPER" -a -l "$MINLEN" -o "$SCRATCH/{sample}" "$1"
+  test -s "$SCRATCH/{sample}.filtered.bam"
+  mv -- "$SCRATCH/{sample}.filtered.bam" "results/samtools/filter/{sample}.filtered.bam"
+}
 case "{config.bam_unmapped_type}" in
   discard)
-    samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
-    if [ "{config.large_ref}" = "true" ]; then
-      samtools index -c "results/samtools/filter/{sample}.filtered.bam" "results/samtools/filter/{sample}.filtered.bam.bai"
+    if [ "$MINLEN" -eq 0 ]; then
+      samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
+      index_filtered
     else
-      samtools index "results/samtools/filter/{sample}.filtered.bam"
+      SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/eager-samtools-filter-{sample}.XXXXXX")"
+      samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "$SCRATCH/tmp_mapped.bam"
+      test -s "$SCRATCH/tmp_mapped.bam"
+      filter_by_length "$SCRATCH/tmp_mapped.bam"
+      index_filtered
     fi
     : > "results/samtools/filter/{sample}.unmapped.fastq.gz"
     ;;
   fastq)
-    samtools view -h "$BAM" -@ {threads} -f4 -b > "results/samtools/filter/{sample}.unmapped.bam"
-    samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
-    if [ "{config.large_ref}" = "true" ]; then
-      samtools index -c "results/samtools/filter/{sample}.filtered.bam" "results/samtools/filter/{sample}.filtered.bam.bai"
+    if [ "$MINLEN" -eq 0 ]; then
+      samtools view -h "$BAM" -@ {threads} -f4 -b > "results/samtools/filter/{sample}.unmapped.bam"
+      samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "results/samtools/filter/{sample}.filtered.bam"
+      index_filtered
+      samtools fastq -tN "results/samtools/filter/{sample}.unmapped.bam" | pigz -p "$PIGZ_THREADS" > "results/samtools/filter/{sample}.unmapped.fastq.gz"
+      rm "results/samtools/filter/{sample}.unmapped.bam"
     else
-      samtools index "results/samtools/filter/{sample}.filtered.bam"
+      SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/eager-samtools-filter-{sample}.XXXXXX")"
+      samtools view -h "$BAM" -@ {threads} -f4 -b > "$SCRATCH/{sample}.unmapped.bam"
+      samtools view -h "$BAM" -@ {threads} -F4 -q {config.bam_mapping_quality_threshold} -b > "$SCRATCH/tmp_mapped.bam"
+      test -s "$SCRATCH/{sample}.unmapped.bam"
+      test -s "$SCRATCH/tmp_mapped.bam"
+      filter_by_length "$SCRATCH/tmp_mapped.bam"
+      index_filtered
+      samtools fastq -tN "$SCRATCH/{sample}.unmapped.bam" | pigz -p "$PIGZ_THREADS" > "results/samtools/filter/{sample}.unmapped.fastq.gz"
     fi
-    samtools fastq -tN "results/samtools/filter/{sample}.unmapped.bam" | pigz -p "$PIGZ_THREADS" > "results/samtools/filter/{sample}.unmapped.fastq.gz"
-    rm "results/samtools/filter/{sample}.unmapped.bam"
+    test -s "results/samtools/filter/{sample}.unmapped.fastq.gz"
     ;;
   *)
-    echo "[oxo-flow-eager] error: unsupported bam_unmapped_type '{config.bam_unmapped_type}' (supported here: discard, fastq; upstream 'bam'/'both' branches are not ported)" >&2
+    echo "[oxo-flow-eager] error: unsupported bam_unmapped_type '{config.bam_unmapped_type}' (supported here: discard, fastq; upstream 'keep'/'bam'/'both' branches are not ported)" >&2
     exit 1
     ;;
 esac
+test -s "results/samtools/filter/{sample}.filtered.bam"
+test -s "results/samtools/filter/{sample}.filtered.bam.bai"
 '''
 tags = ["bam", "filtering"]
 
@@ -1045,8 +1117,8 @@ time_limit = "8h"
 # ------------------------------------------------------------------
 [[rules]]
 name = "genotyping_ug"
-description = "GATK3 UnifiedGenotyper via gatk3 wrapper (upstream genotyping_ug)"
-when = "config.run_genotyping && config.genotyping_tool == 'ug' && !config.run_multivcfanalyzer"
+description = "GATK3 UnifiedGenotyper via gatk3 wrapper (upstream genotyping_ug; default rm realign BAM)"
+when = "config.run_genotyping && config.genotyping_tool == 'ug' && !config.run_multivcfanalyzer && !config.gatk_ug_keep_realign_bam"
 input = [
     "results/genotyping_input/{sample}.bam",
     "results/genotyping_input/{sample}.bam.bai",
@@ -1055,9 +1127,25 @@ input = [
 output = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
 shell = '''
 set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/genotyping
 cd results/genotyping
-rm -f {sample}.intervals {sample}.realign.bam {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
+rm -f {sample}.intervals {sample}.realign.bam {sample}.realign.bam.bai {sample}.realign.bai {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
+DBSNP_ARGS=()
+if [ -n "{config.gatk_dbsnp}" ]; then
+  DBSNP="$(rootpath "{config.gatk_dbsnp}")"
+  if [ ! -s "$DBSNP" ]; then
+    echo "[oxo-flow-eager] error: gatk_dbsnp missing/empty: $DBSNP" >&2
+    exit 1
+  fi
+  DBSNP_ARGS=(--dbsnp "$DBSNP")
+fi
 if [ ! -s "$OLDPWD/{input[1]}" ]; then
   echo "[oxo-flow-eager] error: canonical genotyping input BAM index missing: {input[1]}" >&2
   exit 1
@@ -1066,8 +1154,71 @@ DBQ=""
 if [ -n "{config.gatk_ug_defaultbasequalities}" ]; then DBQ="--defaultBaseQualities {config.gatk_ug_defaultbasequalities}"; fi
 gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals $DBQ
 gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T IndelRealigner -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -targetIntervals {sample}.intervals -o {sample}.realign.bam $DBQ
-gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} $DBQ
-rm -f {sample}.realign.bam
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} ${DBSNP_ARGS[@]+"${DBSNP_ARGS[@]}"} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} $DBQ
+rm -f {sample}.realign.bam {sample}.realign.bam.bai {sample}.realign.bai
+bgzip -@ {threads} {sample}.unifiedgenotyper.vcf
+'''
+tags = ["genotyping"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "24h"
+
+[[rules]]
+name = "genotyping_ug_keep_realign"
+description = "GATK3 UnifiedGenotyper via gatk3 wrapper keeping the IndelRealigner BAM + index (upstream genotyping_ug, gatk_ug_keep_realign_bam=true)"
+when = "config.run_genotyping && config.genotyping_tool == 'ug' && !config.run_multivcfanalyzer && config.gatk_ug_keep_realign_bam"
+input = [
+    "results/genotyping_input/{sample}.bam",
+    "results/genotyping_input/{sample}.bam.bai",
+    "results/reference_genome/fasta_index/reference.dict",
+]
+output = [
+    "results/genotyping/{sample}.unifiedgenotyper.vcf.gz",
+    "results/genotyping/{sample}.realign.bam",
+    "results/genotyping/{sample}.realign.bam.bai",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/genotyping
+cd results/genotyping
+rm -f {sample}.intervals {sample}.realign.bam {sample}.realign.bam.bai {sample}.realign.bai {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f {sample}.intervals {sample}.realign.bam {sample}.realign.bam.bai {sample}.realign.bai {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
+  fi
+}
+trap cleanup EXIT
+DBSNP_ARGS=()
+if [ -n "{config.gatk_dbsnp}" ]; then
+  DBSNP="$(rootpath "{config.gatk_dbsnp}")"
+  if [ ! -s "$DBSNP" ]; then
+    echo "[oxo-flow-eager] error: gatk_dbsnp missing/empty: $DBSNP" >&2
+    exit 1
+  fi
+  DBSNP_ARGS=(--dbsnp "$DBSNP")
+fi
+if [ ! -s "$OLDPWD/{input[1]}" ]; then
+  echo "[oxo-flow-eager] error: canonical genotyping input BAM index missing: {input[1]}" >&2
+  exit 1
+fi
+DBQ=""
+if [ -n "{config.gatk_ug_defaultbasequalities}" ]; then DBQ="--defaultBaseQualities {config.gatk_ug_defaultbasequalities}"; fi
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals $DBQ
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T IndelRealigner -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -targetIntervals {sample}.intervals -o {sample}.realign.bam $DBQ
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} ${DBSNP_ARGS[@]+"${DBSNP_ARGS[@]}"} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} $DBQ
+test -s {sample}.realign.bam
+samtools index {sample}.realign.bam
+test -s {sample}.realign.bam.bai
 bgzip -@ {threads} {sample}.unifiedgenotyper.vcf
 '''
 tags = ["genotyping"]
@@ -1079,8 +1230,8 @@ time_limit = "24h"
 
 [[rules]]
 name = "genotyping_ug_rg"
-description = "GATK3 UnifiedGenotyper via gatk3 wrapper on the RG-replaced BAM (upstream genotyping_ug + picard_addorreplacereadgroups)"
-when = "config.run_genotyping && config.genotyping_tool == 'ug' && config.run_multivcfanalyzer"
+description = "GATK3 UnifiedGenotyper via gatk3 wrapper on the RG-replaced BAM (upstream genotyping_ug + picard_addorreplacereadgroups; default rm realign BAM)"
+when = "config.run_genotyping && config.genotyping_tool == 'ug' && config.run_multivcfanalyzer && !config.gatk_ug_keep_realign_bam"
 input = [
     "results/genotyping/{sample}_rg.bam",
     "results/genotyping/{sample}_rg.bam.bai",
@@ -1089,9 +1240,25 @@ input = [
 output = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
 shell = '''
 set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/genotyping
 cd results/genotyping
-rm -f {sample}.intervals {sample}.realign.bam {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
+rm -f {sample}.intervals {sample}.realign.bam {sample}.realign.bam.bai {sample}.realign.bai {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
+DBSNP_ARGS=()
+if [ -n "{config.gatk_dbsnp}" ]; then
+  DBSNP="$(rootpath "{config.gatk_dbsnp}")"
+  if [ ! -s "$DBSNP" ]; then
+    echo "[oxo-flow-eager] error: gatk_dbsnp missing/empty: $DBSNP" >&2
+    exit 1
+  fi
+  DBSNP_ARGS=(--dbsnp "$DBSNP")
+fi
 if [ ! -s "$OLDPWD/{input[1]}" ]; then
   echo "[oxo-flow-eager] error: RG-replaced genotyping BAM index missing: {input[1]}" >&2
   exit 1
@@ -1100,8 +1267,71 @@ DBQ=""
 if [ -n "{config.gatk_ug_defaultbasequalities}" ]; then DBQ="--defaultBaseQualities {config.gatk_ug_defaultbasequalities}"; fi
 gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals $DBQ
 gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T IndelRealigner -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -targetIntervals {sample}.intervals -o {sample}.realign.bam $DBQ
-gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} $DBQ
-rm -f {sample}.realign.bam
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} ${DBSNP_ARGS[@]+"${DBSNP_ARGS[@]}"} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} $DBQ
+rm -f {sample}.realign.bam {sample}.realign.bam.bai {sample}.realign.bai
+bgzip -@ {threads} {sample}.unifiedgenotyper.vcf
+'''
+tags = ["genotyping"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "24h"
+
+[[rules]]
+name = "genotyping_ug_rg_keep_realign"
+description = "GATK3 UnifiedGenotyper on the RG-replaced BAM keeping the IndelRealigner BAM + index (upstream genotyping_ug + picard_addorreplacereadgroups, gatk_ug_keep_realign_bam=true)"
+when = "config.run_genotyping && config.genotyping_tool == 'ug' && config.run_multivcfanalyzer && config.gatk_ug_keep_realign_bam"
+input = [
+    "results/genotyping/{sample}_rg.bam",
+    "results/genotyping/{sample}_rg.bam.bai",
+    "results/reference_genome/fasta_index/reference.dict",
+]
+output = [
+    "results/genotyping/{sample}.unifiedgenotyper.vcf.gz",
+    "results/genotyping/{sample}.realign.bam",
+    "results/genotyping/{sample}.realign.bam.bai",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/genotyping
+cd results/genotyping
+rm -f {sample}.intervals {sample}.realign.bam {sample}.realign.bam.bai {sample}.realign.bai {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f {sample}.intervals {sample}.realign.bam {sample}.realign.bam.bai {sample}.realign.bai {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz
+  fi
+}
+trap cleanup EXIT
+DBSNP_ARGS=()
+if [ -n "{config.gatk_dbsnp}" ]; then
+  DBSNP="$(rootpath "{config.gatk_dbsnp}")"
+  if [ ! -s "$DBSNP" ]; then
+    echo "[oxo-flow-eager] error: gatk_dbsnp missing/empty: $DBSNP" >&2
+    exit 1
+  fi
+  DBSNP_ARGS=(--dbsnp "$DBSNP")
+fi
+if [ ! -s "$OLDPWD/{input[1]}" ]; then
+  echo "[oxo-flow-eager] error: RG-replaced genotyping BAM index missing: {input[1]}" >&2
+  exit 1
+fi
+DBQ=""
+if [ -n "{config.gatk_ug_defaultbasequalities}" ]; then DBQ="--defaultBaseQualities {config.gatk_ug_defaultbasequalities}"; fi
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals $DBQ
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T IndelRealigner -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -targetIntervals {sample}.intervals -o {sample}.realign.bam $DBQ
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} ${DBSNP_ARGS[@]+"${DBSNP_ARGS[@]}"} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} $DBQ
+test -s {sample}.realign.bam
+samtools index {sample}.realign.bam
+test -s {sample}.realign.bam.bai
 bgzip -@ {threads} {sample}.unifiedgenotyper.vcf
 '''
 tags = ["genotyping"]
@@ -1123,14 +1353,30 @@ input = [
 output = ["results/genotyping/{sample}.haplotypecaller.vcf.gz"]
 shell = '''
 set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
 mkdir -p results/genotyping
 cd results/genotyping
 rm -f {sample}.haplotypecaller.vcf {sample}.haplotypecaller.vcf.gz
+DBSNP_ARGS=()
+if [ -n "{config.gatk_dbsnp}" ]; then
+  DBSNP="$(rootpath "{config.gatk_dbsnp}")"
+  if [ ! -s "$DBSNP" ]; then
+    echo "[oxo-flow-eager] error: gatk_dbsnp missing/empty: $DBSNP" >&2
+    exit 1
+  fi
+  DBSNP_ARGS=(--dbsnp "$DBSNP")
+fi
 if [ ! -s "$OLDPWD/{input[1]}" ]; then
   echo "[oxo-flow-eager] error: canonical genotyping input BAM index missing: {input[1]}" >&2
   exit 1
 fi
-gatk HaplotypeCaller --java-options "-Xmx$(( {effective_memory_mb} / 1024 ))G" -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -O {sample}.haplotypecaller.vcf -stand-call-conf {config.gatk_call_conf} --sample-ploidy {config.gatk_ploidy} --output-mode {config.gatk_hc_out_mode} --emit-ref-confidence {config.gatk_hc_emitrefconf}
+gatk HaplotypeCaller --java-options "-Xmx$(( {effective_memory_mb} / 1024 ))G" -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -O {sample}.haplotypecaller.vcf ${DBSNP_ARGS[@]+"${DBSNP_ARGS[@]}"} -stand-call-conf {config.gatk_call_conf} --sample-ploidy {config.gatk_ploidy} --output-mode {config.gatk_hc_out_mode} --emit-ref-confidence {config.gatk_hc_emitrefconf}
 bgzip -@ {threads} {sample}.haplotypecaller.vcf
 '''
 tags = ["genotyping"]
@@ -1311,11 +1557,16 @@ time_limit = "8h"
 
 # ------------------------------------------------------------------
 # B22  VCF2GENOME (params.run_vcf2genome, consumes UG VCFs)
+#      Default (vcf2genome_outfile empty): {sample}.fasta outputs.
+#      Named twin (vcf2genome_outfile set): upstream
+#      out = "${samplename}_${vcf2genome_outfile}.fasta" and refMod/
+#      uncertainty derived from out. vcf2genome_header overrides the
+#      -draftname FASTA header (default: sample name) in both twins.
 # ------------------------------------------------------------------
 [[rules]]
 name = "vcf2genome"
-description = "Consensus FASTA from the UG VCF (upstream vcf2genome)"
-when = "config.run_vcf2genome"
+description = "Consensus FASTA from the UG VCF (upstream vcf2genome; default output name)"
+when = "config.run_vcf2genome && config.vcf2genome_outfile == ''"
 input = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
 output = [
     "results/consensus_sequence/{sample}.fasta.gz",
@@ -1334,6 +1585,10 @@ rootpath() {
 mkdir -p results/consensus_sequence
 cd results/consensus_sequence
 rm -f {sample}.unifiedgenotyper.vcf {sample}.unifiedgenotyper.vcf.gz {sample}.fasta {sample}.fasta.gz       {sample}.fasta_refmod.fasta {sample}.fasta_refmod.fasta.gz       {sample}.fasta_uncertainty.fasta {sample}.fasta_uncertainty.fasta.gz
+HEADER="{sample}"
+if [ -n "{config.vcf2genome_header}" ]; then
+  HEADER="{config.vcf2genome_header}"
+fi
 # Work on a copy so the shared UG VCF in results/genotyping/ is never
 # decompressed in place (upstream stages the VCF into the task workdir);
 # the previous $OLDPWD form decompressed in genotyping/ and then looked for
@@ -1344,13 +1599,84 @@ if [ ! -s "{sample}.unifiedgenotyper.vcf" ]; then
   echo "[oxo-flow-eager] error: failed to decompress {input[0]} in results/consensus_sequence." >&2
   exit 1
 fi
-vcf2genome -Xmx$(( {effective_memory_mb} / 1024 ))g -draft "{sample}.fasta" -draftname "{sample}" -in "{sample}.unifiedgenotyper.vcf" -minc {config.vcf2genome_minc} -minfreq {config.vcf2genome_minfreq} -minq {config.vcf2genome_minq} -ref "$ROOT/results/reference_genome/fasta_index/reference.fa" -refMod "{sample}.fasta_refmod.fasta" -uncertain "{sample}.fasta_uncertainty.fasta"
-if [ ! -s "{sample}.fasta" ]; then
-  echo "[oxo-flow-eager] error: vcf2genome produced no consensus FASTA '{sample}.fasta'." >&2
-  exit 1
-fi
+vcf2genome -Xmx$(( {effective_memory_mb} / 1024 ))g -draft "{sample}.fasta" -draftname "$HEADER" -in "{sample}.unifiedgenotyper.vcf" -minc {config.vcf2genome_minc} -minfreq {config.vcf2genome_minfreq} -minq {config.vcf2genome_minq} -ref "$ROOT/results/reference_genome/fasta_index/reference.fa" -refMod "{sample}.fasta_refmod.fasta" -uncertain "{sample}.fasta_uncertainty.fasta"
+for f in "{sample}.fasta" "{sample}.fasta_refmod.fasta" "{sample}.fasta_uncertainty.fasta"; do
+  if [ ! -s "$f" ]; then
+    echo "[oxo-flow-eager] error: vcf2genome produced no non-empty consensus output '$f'." >&2
+    exit 1
+  fi
+done
 pigz -f -p {threads} "{sample}.fasta" "{sample}.fasta_refmod.fasta" "{sample}.fasta_uncertainty.fasta"
 rm -f "{sample}.unifiedgenotyper.vcf"
+test -s "{sample}.fasta.gz"
+test -s "{sample}.fasta_refmod.fasta.gz"
+test -s "{sample}.fasta_uncertainty.fasta.gz"
+'''
+tags = ["genotyping", "consensus"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "24h"
+
+[[rules]]
+name = "vcf2genome_named_outfile"
+description = "Consensus FASTA from the UG VCF with the upstream vcf2genome_outfile suffix ({sample}_<outfile>.fasta names)"
+when = "config.run_vcf2genome && config.vcf2genome_outfile != ''"
+input = ["results/genotyping/{sample}.unifiedgenotyper.vcf.gz"]
+output = [
+    "results/consensus_sequence/{sample}_{config.vcf2genome_outfile}.fasta.gz",
+    "results/consensus_sequence/{sample}_{config.vcf2genome_outfile}.fasta_refmod.fasta.gz",
+    "results/consensus_sequence/{sample}_{config.vcf2genome_outfile}.fasta_uncertainty.fasta.gz",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+case "{config.vcf2genome_outfile}" in
+  ''|.|..|*[!A-Za-z0-9._-]*)
+    echo "[oxo-flow-eager] error: vcf2genome_outfile must be a single safe filename component matching [A-Za-z0-9._-]+ (got '{config.vcf2genome_outfile}')." >&2
+    exit 1
+    ;;
+esac
+mkdir -p results/consensus_sequence
+cd results/consensus_sequence
+BASE="{sample}_{config.vcf2genome_outfile}.fasta"
+rm -f "$BASE" "$BASE.gz" "${BASE}_refmod.fasta" "${BASE}_refmod.fasta.gz" "${BASE}_uncertainty.fasta" "${BASE}_uncertainty.fasta.gz" "{sample}.unifiedgenotyper.vcf" "{sample}.unifiedgenotyper.vcf.gz"
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    rm -f "$BASE" "$BASE.gz" "${BASE}_refmod.fasta" "${BASE}_refmod.fasta.gz" "${BASE}_uncertainty.fasta" "${BASE}_uncertainty.fasta.gz" "{sample}.unifiedgenotyper.vcf" "{sample}.unifiedgenotyper.vcf.gz"
+  fi
+}
+trap cleanup EXIT
+HEADER="{sample}"
+if [ -n "{config.vcf2genome_header}" ]; then
+  HEADER="{config.vcf2genome_header}"
+fi
+cp "$(rootpath "{input[0]}")" "{sample}.unifiedgenotyper.vcf.gz"
+pigz -d -f -p {threads} "{sample}.unifiedgenotyper.vcf.gz"
+if [ ! -s "{sample}.unifiedgenotyper.vcf" ]; then
+  echo "[oxo-flow-eager] error: failed to decompress {input[0]} in results/consensus_sequence." >&2
+  exit 1
+fi
+vcf2genome -Xmx$(( {effective_memory_mb} / 1024 ))g -draft "$BASE" -draftname "$HEADER" -in "{sample}.unifiedgenotyper.vcf" -minc {config.vcf2genome_minc} -minfreq {config.vcf2genome_minfreq} -minq {config.vcf2genome_minq} -ref "$ROOT/results/reference_genome/fasta_index/reference.fa" -refMod "${BASE}_refmod.fasta" -uncertain "${BASE}_uncertainty.fasta"
+for f in "$BASE" "${BASE}_refmod.fasta" "${BASE}_uncertainty.fasta"; do
+  if [ ! -s "$f" ]; then
+    echo "[oxo-flow-eager] error: vcf2genome produced no non-empty consensus output '$f'." >&2
+    exit 1
+  fi
+done
+pigz -f -p {threads} "$BASE" "${BASE}_refmod.fasta" "${BASE}_uncertainty.fasta"
+rm -f "{sample}.unifiedgenotyper.vcf"
+test -s "$BASE.gz"
+test -s "${BASE}_refmod.fasta.gz"
+test -s "${BASE}_uncertainty.fasta.gz"
 '''
 tags = ["genotyping", "consensus"]
 
@@ -1383,6 +1709,11 @@ rootpath() {
 mkdir -p results/multivcfanalyzer
 cd results/multivcfanalyzer
 rm -f *.vcf *.vcf.gz *.tsv *.tsv.gz *.txt *.txt.gz snpAlignment.fasta snpAlignmentIncludingRefGenome.fasta snpAlignment.fasta.gz snpAlignmentIncludingRefGenome.fasta.gz fullAlignment.fasta fullAlignment.fasta.gz MultiVCFAnalyzer.json
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f *.vcf *.vcf.gz; fi
+}
+trap cleanup EXIT
 # Copy each UG VCF into this workdir before decompressing (the previous
 # $OLDPWD form decompressed in results/genotyping/, leaving *.vcf empty here).
 for v in {input}; do
@@ -1390,6 +1721,44 @@ for v in {input}; do
   cp "$(rootpath "$v")" "$b"
   pigz -d -f -p {threads} "$b"
 done
+if [ -n "{config.additional_vcf_files}" ]; then
+  PATTERN="$(rootpath "{config.additional_vcf_files}")"
+  EXTRA_SRC=()
+  EXTRA_COUNT=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    EXTRA_SRC+=("$f")
+    EXTRA_COUNT=$(( EXTRA_COUNT + 1 ))
+  done < <(compgen -G "$PATTERN" || true)
+  if [ "$EXTRA_COUNT" -eq 0 ]; then
+    echo "[oxo-flow-eager] error: additional_vcf_files matched no files: {config.additional_vcf_files}" >&2
+    exit 1
+  fi
+  for f in "${EXTRA_SRC[@]}"; do
+    if [ ! -f "$f" ]; then
+      echo "[oxo-flow-eager] error: additional_vcf_files entry is not a regular file: $f" >&2
+      exit 1
+    fi
+    b=$(basename "$f")
+    case "$b" in
+      *.vcf.gz) target="${b%.gz}" ;;
+      *.vcf) target="$b" ;;
+      *) echo "[oxo-flow-eager] error: additional_vcf_files entry must end in .vcf.gz or .vcf: $f" >&2; exit 1 ;;
+    esac
+    if [ -e "$b" ] || [ -e "$target" ]; then
+      echo "[oxo-flow-eager] error: additional_vcf_files entry collides with an existing workdir VCF: $b" >&2
+      exit 1
+    fi
+    cp -- "$f" "$b"
+    if [ "$b" != "$target" ]; then
+      pigz -d -f -p {threads} "$b"
+    fi
+    if [ ! -s "$target" ]; then
+      echo "[oxo-flow-eager] error: additional VCF is empty after staging: $f" >&2
+      exit 1
+    fi
+  done
+fi
 ls -1 *.vcf >/dev/null
 SNP_EFF="{config.snp_eff_results}"
 REF_ANNOT="{config.reference_gff_annotations}"

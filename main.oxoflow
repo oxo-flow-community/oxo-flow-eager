@@ -39,6 +39,12 @@ fasta = "test/fixtures/reference/genome.fa"
 # {sample}_R2.fastq.gz (and {sample}_L{lane}_R{1,2}.fastq.gz for
 # run_lanemerge). Configurable so real data needs no rule edits.
 raw_reads_dir = "test/fixtures/raw"
+# Upstream `bam` / `input` aliases are NOT supported (the port uses raw_reads_dir
+# or bam_input + input_bam). They are declared only so runs fail fast with an
+# explicit message instead of being silently accepted (engine unknown-key
+# warnings miss them because `config.bam`/`config.input` prefix declared keys).
+bam = false
+input = ""
 # This port is paired-end only; single_end=true fails fast in input staging.
 single_end = false
 seqtype = "PE"
@@ -65,12 +71,23 @@ skip_preseq = false
 skip_deduplication = false
 skip_damage_calculation = false
 skip_qualimap = false
+# Optional SNP-capture BED (3/6-column SNP positions); when set, passed to
+# Qualimap bamqc as -gff ... for on-target metrics (upstream snpcapture_bed,
+# default null -> empty string). Empty means no -gff. Missing/empty path
+# fails fast in qualimap/qualimap_trimmed.
+snpcapture_bed = ""
 # --- complexity (poly-G) filter ---
 complexity_filter_poly_g = false
 complexity_filter_poly_g_min = 10
 # --- read clipping / merging ---
 clip_forward_adaptor = "AGATCGGAAGAGCACACGTCTGAACTCCAGTCAC"
 clip_reverse_adaptor = "AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGTA"
+# Optional AdapterRemoval adapter-list file (first column forward, second
+# reverse). When set it overrides clip_forward_adaptor/clip_reverse_adaptor
+# via `--adapter-list` in the trimming branches (upstream clip_adapters_list,
+# default null -> empty string); skip_trim still uses empty adapters and
+# ignores the list, like upstream. Missing/empty path fails fast.
+clip_adapters_list = ""
 clip_readlength = 30
 clip_min_read_quality = 20
 min_adap_overlap = 1
@@ -148,6 +165,12 @@ hostremoval_input_fastq = false
 hostremoval_mode = "remove"
 run_bam_filtering = false
 bam_unmapped_type = "discard"
+# Minimum mapped fragment/read length kept after filtering (0 = off, default).
+# When > 0 the upstream helper scripts/filter_bam_fragment_length.py runs in
+# per-rule scratch on the mapped-alignment stream (`-a -l N`), matching
+# upstream's minreadlength branches for discard/fastq; negative/non-integer
+# values fail fast.
+bam_filter_minreadlength = 0
 bam_mapping_quality_threshold = 0
 run_bedtools_coverage = false
 anno_file = ""
@@ -184,6 +207,15 @@ gatk_downsample = 250
 gatk_ug_genotype_model = "SNP"
 gatk_ug_out_mode = "EMIT_VARIANTS_ONLY"
 gatk_ug_defaultbasequalities = ""
+# Optional dbSNP VCF for GATK3 UnifiedGenotyper and GATK HaplotypeCaller
+# (`--dbsnp`, upstream gatk_dbsnp, default null -> empty string; upstream
+# schema notes gzip is not accepted). Missing/empty path fails fast.
+gatk_dbsnp = ""
+# Keep the IndelRealigner BAM (+ .bam.bai index) beside the UnifiedGenotyper
+# VCF instead of removing it (upstream gatk_ug_keep_realign_bam, default
+# false). Gated twin rules publish results/genotyping/{sample}.realign.bam
+# and .realign.bam.bai.
+gatk_ug_keep_realign_bam = false
 gatk_hc_out_mode = "EMIT_VARIANTS_ONLY"
 gatk_hc_emitrefconf = "GVCF"
 freebayes_p = 2
@@ -202,10 +234,23 @@ run_bcftools_stats = true
 # freebayes value overrides it.
 bcftools_stats_source = "auto"
 run_vcf2genome = false
+# Optional consensus filename suffix and FASTA entry header (upstream
+# vcf2genome_outfile / vcf2genome_header, default empty). Empty outfile keeps
+# the default {sample}.fasta outputs; a non-empty outfile selects the gated
+# named-outfile twin producing
+# {sample}_<outfile>.fasta{,_refmod,_uncertainty}.gz. A non-empty header is
+# passed to vcf2genome as -draftname (default: sample name).
+vcf2genome_outfile = ""
+vcf2genome_header = ""
 vcf2genome_minc = 5
 vcf2genome_minfreq = 0.8
 vcf2genome_minq = 30
 run_multivcfanalyzer = false
+# Optional extra pre-made VCF path or wildcard pattern (e.g.
+# 'extra/*.vcf.gz') included alongside the UG sample VCFs in MultiVCFAnalyzer
+# (upstream additional_vcf_files, default null -> empty string). Supports
+# .vcf.gz and plain .vcf; missing pattern matches fail fast.
+additional_vcf_files = ""
 # Cohort samples consumed by MultiVCFAnalyzer (expand_inputs over UG VCFs);
 # override when running a different selected cohort.
 multivcf_samples = ["S1", "S2"]
@@ -393,6 +438,14 @@ output = [
 ]
 shell = '''
 set -euo pipefail
+if [ "{config.bam}" = "true" ]; then
+  echo "[oxo-flow-eager] error: upstream 'bam' flag is not supported; use bam_input=true with input_bam=<path>." >&2
+  exit 1
+fi
+if [ -n "{config.input}" ]; then
+  echo "[oxo-flow-eager] error: upstream 'input' is not supported; use raw_reads_dir=<dir> (FASTQ) or bam_input=true + input_bam=<path> (BAM)." >&2
+  exit 1
+fi
 if [ "{config.single_end}" = "true" ]; then
   echo "[oxo-flow-eager] error: single_end=true is not supported (this port is paired-end only; set single_end=false)." >&2
   exit 1
@@ -430,6 +483,14 @@ output = [
 ]
 shell = '''
 set -euo pipefail
+if [ "{config.bam}" = "true" ]; then
+  echo "[oxo-flow-eager] error: upstream 'bam' flag is not supported; use bam_input=true with input_bam=<path>." >&2
+  exit 1
+fi
+if [ -n "{config.input}" ]; then
+  echo "[oxo-flow-eager] error: upstream 'input' is not supported; use raw_reads_dir=<dir> (FASTQ) or bam_input=true + input_bam=<path> (BAM)." >&2
+  exit 1
+fi
 if [ "{config.single_end}" = "true" ]; then
   echo "[oxo-flow-eager] error: single_end=true is not supported (this port is paired-end only; set single_end=false)." >&2
   exit 1
@@ -467,6 +528,14 @@ output = [
 ]
 shell = '''
 set -euo pipefail
+if [ "{config.bam}" = "true" ]; then
+  echo "[oxo-flow-eager] error: upstream 'bam' flag is not supported; use bam_input=true with input_bam=<path>." >&2
+  exit 1
+fi
+if [ -n "{config.input}" ]; then
+  echo "[oxo-flow-eager] error: upstream 'input' is not supported; use raw_reads_dir=<dir> (FASTQ) or bam_input=true + input_bam=<path> (BAM)." >&2
+  exit 1
+fi
 if [ "{config.single_end}" = "true" ]; then
   echo "[oxo-flow-eager] error: single_end=true is not supported (this port is paired-end only; set single_end=false)." >&2
   exit 1
@@ -678,6 +747,14 @@ input_groups = [
 output = ["results/lanemerging/{sample}_R1_lanemerged.fq.gz"]
 shell = '''
 set -euo pipefail
+if [ "{config.bam}" = "true" ]; then
+  echo "[oxo-flow-eager] error: upstream 'bam' flag is not supported; use bam_input=true with input_bam=<path>." >&2
+  exit 1
+fi
+if [ -n "{config.input}" ]; then
+  echo "[oxo-flow-eager] error: upstream 'input' is not supported; use raw_reads_dir=<dir> (FASTQ) or bam_input=true + input_bam=<path> (BAM)." >&2
+  exit 1
+fi
 if [ "{config.single_end}" = "true" ]; then
   echo "[oxo-flow-eager] error: single_end=true is not supported (this port is paired-end only; set single_end=false)." >&2
   exit 1
@@ -766,12 +843,23 @@ BASE={sample}_R1.fastq_L{config.lane}.pe
 mkdir -p results/adapterremoval/output
 cd results/adapterremoval
 rm -f "$BASE".*.gz "$BASE.settings" "output/$BASE.combined.fq.gz" "output/$BASE.settings" "output/$BASE.combined.tmp.fq.gz"
+if [ -n "{config.clip_adapters_list}" ]; then
+  ADAPTER_LIST="$(rootpath "{config.clip_adapters_list}")"
+  if [ ! -s "$ADAPTER_LIST" ]; then
+    echo "[oxo-flow-eager] error: clip_adapters_list missing/empty: $ADAPTER_LIST" >&2
+    exit 1
+  fi
+fi
 AR=(AdapterRemoval --file1 "$R1" --file2 "$R2" --basename "$BASE" --gzip --threads {threads} --qualitymax {config.qualitymax} --collapse)
 if [ "{config.preserve5p}" = "true" ]; then AR+=(--preserve5p); fi
 if [ "{config.skip_trim}" = "true" ]; then
   AR+=(--adapter1 "" --adapter2 "")
 else
-  AR+=(--trimns --trimqualities --adapter1 {config.clip_forward_adaptor} --adapter2 {config.clip_reverse_adaptor} --minlength {config.clip_readlength} --minquality {config.clip_min_read_quality} --minadapteroverlap {config.min_adap_overlap})
+  if [ -n "{config.clip_adapters_list}" ]; then
+    AR+=(--trimns --trimqualities --adapter-list "$ADAPTER_LIST" --minlength {config.clip_readlength} --minquality {config.clip_min_read_quality} --minadapteroverlap {config.min_adap_overlap})
+  else
+    AR+=(--trimns --trimqualities --adapter1 {config.clip_forward_adaptor} --adapter2 {config.clip_reverse_adaptor} --minlength {config.clip_readlength} --minquality {config.clip_min_read_quality} --minadapteroverlap {config.min_adap_overlap})
+  fi
 fi
 "${AR[@]}"
 if [ "{config.skip_trim}" = "true" ]; then
@@ -836,12 +924,23 @@ BASE={sample}_R1.fastq.pG.fq_L{config.lane}.pe
 mkdir -p results/adapterremoval/output
 cd results/adapterremoval
 rm -f "$BASE".*.gz "$BASE.settings" "output/$BASE.combined.fq.gz" "output/$BASE.settings" "output/$BASE.combined.tmp.fq.gz"
+if [ -n "{config.clip_adapters_list}" ]; then
+  ADAPTER_LIST="$(rootpath "{config.clip_adapters_list}")"
+  if [ ! -s "$ADAPTER_LIST" ]; then
+    echo "[oxo-flow-eager] error: clip_adapters_list missing/empty: $ADAPTER_LIST" >&2
+    exit 1
+  fi
+fi
 AR=(AdapterRemoval --file1 "$R1" --file2 "$R2" --basename "$BASE" --gzip --threads {threads} --qualitymax {config.qualitymax} --collapse)
 if [ "{config.preserve5p}" = "true" ]; then AR+=(--preserve5p); fi
 if [ "{config.skip_trim}" = "true" ]; then
   AR+=(--adapter1 "" --adapter2 "")
 else
-  AR+=(--trimns --trimqualities --adapter1 {config.clip_forward_adaptor} --adapter2 {config.clip_reverse_adaptor} --minlength {config.clip_readlength} --minquality {config.clip_min_read_quality} --minadapteroverlap {config.min_adap_overlap})
+  if [ -n "{config.clip_adapters_list}" ]; then
+    AR+=(--trimns --trimqualities --adapter-list "$ADAPTER_LIST" --minlength {config.clip_readlength} --minquality {config.clip_min_read_quality} --minadapteroverlap {config.min_adap_overlap})
+  else
+    AR+=(--trimns --trimqualities --adapter1 {config.clip_forward_adaptor} --adapter2 {config.clip_reverse_adaptor} --minlength {config.clip_readlength} --minquality {config.clip_min_read_quality} --minadapteroverlap {config.min_adap_overlap})
+  fi
 fi
 "${AR[@]}"
 if [ "{config.skip_trim}" = "true" ]; then
@@ -1691,8 +1790,10 @@ time_limit = "4h"
 # ------------------------------------------------------------------
 # R14  QUALIMAP  (mc_small: 2 cpu / 4G / 4h)
 #      Verbatim: qualimap bamqc -bam <bam> -nt 2 -outdir .
-#      -outformat "HTML" --java-mem-size=4G (no snpcapture bed by
-#      default). NOTE: this build writes the report INTO the outdir
+#      -outformat "HTML" ${snpcap} --java-mem-size=4G; when
+#      snpcapture_bed is set, ${snpcap} is `-gff <bed>` (validated
+#      fail-closed), otherwise omitted like upstream's dummy bed.
+#      NOTE: this build writes the report INTO the outdir
 #      itself, and with -outdir . it exits 0 while writing nothing
 #      (live: 'Output folder already exists' + missing qualimapReport)
 #      — so point the outdir straight at the declared output dir.
@@ -1720,7 +1821,16 @@ rootpath() {
 mkdir -p results/qualimap
 cd results/qualimap
 rm -rf "{sample}_rmdup_bamqc"
-qualimap bamqc -bam "$(rootpath "{input[0]}")" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" --java-mem-size=$(( {effective_memory_mb} / 1024 ))G
+BED_ARGS=()
+if [ -n "{config.snpcapture_bed}" ]; then
+  BED="$(rootpath "{config.snpcapture_bed}")"
+  if [ ! -s "$BED" ]; then
+    echo "[oxo-flow-eager] error: snpcapture_bed missing/empty: $BED" >&2
+    exit 1
+  fi
+  BED_ARGS=(-gff "$BED")
+fi
+qualimap bamqc -bam "$(rootpath "{input[0]}")" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" ${BED_ARGS[@]+"${BED_ARGS[@]}"} --java-mem-size=$(( {effective_memory_mb} / 1024 ))G
 '''
 tags = ["qc", "bam"]
 
@@ -1747,7 +1857,16 @@ rootpath() {
 mkdir -p results/qualimap
 cd results/qualimap
 rm -rf "{sample}_rmdup_bamqc"
-qualimap bamqc -bam "$(rootpath "{input[0]}")" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" --java-mem-size=$(( {effective_memory_mb} / 1024 ))G
+BED_ARGS=()
+if [ -n "{config.snpcapture_bed}" ]; then
+  BED="$(rootpath "{config.snpcapture_bed}")"
+  if [ ! -s "$BED" ]; then
+    echo "[oxo-flow-eager] error: snpcapture_bed missing/empty: $BED" >&2
+    exit 1
+  fi
+  BED_ARGS=(-gff "$BED")
+fi
+qualimap bamqc -bam "$(rootpath "{input[0]}")" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" ${BED_ARGS[@]+"${BED_ARGS[@]}"} --java-mem-size=$(( {effective_memory_mb} / 1024 ))G
 '''
 tags = ["qc", "bam"]
 

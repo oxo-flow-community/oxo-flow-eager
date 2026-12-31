@@ -139,7 +139,9 @@ Derived from `main.oxoflow`:
   `contamination`, `samtools`, `sexdeterrmine`) plus the bundled upstream
   helpers kept verbatim from nf-core/eager 2.5.3: `scripts/endorS.py`,
   `scripts/extract_map_reads.py` (requires the pinned `pysam`/`xopen` from
-  `envs/eager.yaml`), `scripts/print_x_contamination.py`,
+  `envs/eager.yaml`), `scripts/filter_bam_fragment_length.py` (requires the
+  pinned `pysam`; used when `bam_filter_minreadlength > 0`),
+  `scripts/print_x_contamination.py`,
   `scripts/parse_snp_cov.py`, `scripts/kraken_parse.py`,
   `scripts/merge_kraken_res.py`, and `assets/angsd_resources/HapMapChrX.gz`.
   No rule resolves a helper from the external `PATH`; a missing bundled
@@ -296,9 +298,12 @@ relocated with it):
 
 ## Configuration
 
-All 171 `[config]` keys are listed below with defaults and units/allowed
+All 181 `[config]` keys are listed below with defaults and units/allowed
 values. Scientific defaults are aligned to upstream nf-core/eager 2.5.3
-`nextflow.config`; deliberate deviations are fixture/input-model values
+`nextflow.config`; the remaining 37 upstream `nextflow.config` keys are listed
+in **Unported upstream parameters** below (passing one is not silently
+applied: oxo-flow warns that the override is not a declared `[config]` key).
+Deliberate deviations are fixture/input-model values
 (`fasta`, `raw_reads_dir`, `run_lanemerge` explicit gate,
 `multivcf_samples` fixture cohort, BAM input keys, split `kraken2_db`/`malt_db`,
 `bcftools_stats_source="auto"`, `sexdeterrmine_bedfile=""`). Key notes:
@@ -319,6 +324,8 @@ taxon/NCBI files; `run_mtnucratio` requires a reference with the `MT` contig
 |---|---|---|
 | `fasta` | "test/fixtures/reference/genome.fa" | path; reference FASTA (plain, or `.gz` with `unzip_reference=true`) |
 | `raw_reads_dir` | "test/fixtures/raw" | directory; `<sample>_R1.fastq.gz` / `_R2.fastq.gz` (or `_L<lane>_R{1,2}` with `run_lanemerge=true`) |
+| `bam` | false | bool; upstream `bam` alias is NOT supported — fail-fast guard in input-start rules; use `bam_input=true` with `input_bam=<path>` |
+| `input` | (empty) | path; upstream `input` TSV/single-file alias is NOT supported — fail-fast guard; use `raw_reads_dir` (FASTQ) or `bam_input` + `input_bam` (BAM) |
 | `single_end` | false | bool; only `false` supported (true fails fast; PE-only port) |
 | `seqtype` | "PE" | `PE`; PE-only port |
 | `lane` | 0 | int; directory-input lane id (0) |
@@ -332,10 +339,12 @@ taxon/NCBI files; `run_mtnucratio` requires a reference with the `MT` contig
 | `skip_deduplication` | false | bool |
 | `skip_damage_calculation` | false | bool |
 | `skip_qualimap` | false | bool |
+| `snpcapture_bed` | (empty) | path; optional 3/6-column SNP-capture BED passed to Qualimap bamqc as `-gff` for on-target metrics (Qualimap results only, not MultiQC); empty omits `-gff`; missing/empty path fails fast |
 | `complexity_filter_poly_g` | false | bool; enable fastp poly-G filter (requires `colour_chemistry=2`) |
 | `complexity_filter_poly_g_min` | 10 | int; minimum poly-G length (bp) |
 | `clip_forward_adaptor` | "AGATCGGAAGAGCACACGTCTGAACTCCAGTCAC" | AdapterRemoval forward adapter sequence (5'->3') |
 | `clip_reverse_adaptor` | "AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGTA" | AdapterRemoval reverse adapter sequence (5'->3') |
+| `clip_adapters_list` | (empty) | path; AdapterRemoval adapter-list file (forward/reverse columns) overriding `clip_forward_adaptor`/`clip_reverse_adaptor` via `--adapter-list` in trim branches; ignored when `skip_trim=true` like upstream; missing/empty path fails fast |
 | `clip_readlength` | 30 | int; minimum read length after clipping (bp) |
 | `clip_min_read_quality` | 20 | int; minimum base quality for clipping |
 | `skip_collapse` | false | bool; only false supported (true fails fast) |
@@ -403,6 +412,8 @@ taxon/NCBI files; `run_mtnucratio` requires a reference with the `MT` contig
 | `gatk_ug_genotype_model` | "SNP" | GATK UnifiedGenotyper `-glm` model: `SNP` (default) \| `INDEL` \| `BOTH` \| `GENERALPLOIDYSNP` \| `GENERALPLOIDYINDEL` |
 | `gatk_ug_out_mode` | "EMIT_VARIANTS_ONLY" | GATK UnifiedGenotyper output mode: `EMIT_VARIANTS_ONLY` (default) \| `EMIT_ALL_SITES` \| `EMIT_ALL_CONFIDENT_SITES` |
 | `gatk_ug_defaultbasequalities` | (empty) | GATK3 default base-qualities override |
+| `gatk_dbsnp` | (empty) | path; optional dbSNP VCF passed as `--dbsnp` to GATK3 UnifiedGenotyper and GATK HaplotypeCaller (upstream schema notes gzip is not accepted); empty omits the flag; missing/empty path fails fast |
+| `gatk_ug_keep_realign_bam` | false | bool; keep the IndelRealigner BAM and index (`results/genotyping/{sample}.realign.bam` + `.realign.bam.bai`) beside the UG VCF via gated twin rules; default false removes them |
 | `gatk_hc_out_mode` | "EMIT_VARIANTS_ONLY" | GATK HaplotypeCaller output mode: `EMIT_VARIANTS_ONLY` (default) \| `EMIT_ALL_ACTIVE_SITES` \| `EMIT_ALL_CONFIDENT_SITES` |
 | `gatk_hc_emitrefconf` | "GVCF" | GATK HaplotypeCaller emit-ref-confidence mode: `GVCF` (default) \| `NONE` \| `BP_RESOLUTION` |
 | `freebayes_p` | 2 | int; FreeBayes ploidy |
@@ -415,11 +426,14 @@ taxon/NCBI files; `run_mtnucratio` requires a reference with the `MT` contig
 | `run_bcftools_stats` | true | bool; default true (runs when a compatible genotyping tool is active) |
 | `bcftools_stats_source` | "auto" | `auto` or explicit `unifiedgenotyper` \| `haplotypecaller` \| `freebayes` |
 | `run_vcf2genome` | false | bool; enable the VCF2Genome consensus branch |
+| `vcf2genome_outfile` | (empty) | string; filename suffix for the consensus FASTA; empty keeps `{sample}.fasta{,_refmod,_uncertainty}.gz`, non-empty selects the gated `vcf2genome_named_outfile` twin producing `{sample}_<outfile>.fasta{,_refmod,_uncertainty}.gz`; must match `[A-Za-z0-9._-]+` (single safe filename component), other values fail fast |
+| `vcf2genome_header` | (empty) | string; FASTA entry header passed to vcf2genome `-draftname`; empty uses the sample name |
 | `vcf2genome_minc` | 5 | int; minimum supporting reads |
 | `vcf2genome_minfreq` | 0.8 | float; minimum allele frequency (0-1) |
 | `vcf2genome_minq` | 30 | int; minimum base quality |
 | `run_multivcfanalyzer` | false | bool; enable MultiVCFAnalyzer (with genotyping_tool=ug, gatk_ploidy=2) |
 | `multivcf_samples` | ["S1", "S2"] | list; cohort samples for MultiVCFAnalyzer |
+| `additional_vcf_files` | (empty) | path or wildcard pattern (e.g. `'extra/*.vcf.gz'`); extra pre-made VCFs (`.vcf.gz` or `.vcf`) included alongside the UG sample VCFs in MultiVCFAnalyzer; no match, non-file, unsupported suffix or workdir basename collision fails fast |
 | `snp_eff_results` | "NA" | path or NA; SnpEff-annotated VCF for MultiVCFAnalyzer |
 | `reference_gff_annotations` | "NA" | path or NA |
 | `reference_gff_exclude` | "NA" | path or NA |
@@ -442,6 +456,7 @@ taxon/NCBI files; `run_mtnucratio` requires a reference with the `MT` contig
 | `run_bam_filtering` | false | bool; enable BAM filtering |
 | `bam_unmapped_type` | "discard" | `discard` (default) \| `fastq` (metagenomic branches require `fastq`; upstream `keep`/`bam`/`both` are not ported and fail fast) |
 | `bam_mapping_quality_threshold` | 0 | int; minimum mapping quality for BAM filtering |
+| `bam_filter_minreadlength` | 0 | int >= 0; minimum mapped fragment/read length kept after filtering (0 = off); when > 0 the bundled upstream `scripts/filter_bam_fragment_length.py -a -l N` runs in per-rule scratch for the `discard`/`fastq` branches; negative/non-integer values fail fast |
 | `run_bedtools_coverage` | false | bool; enable bedtools coverage |
 | `anno_file` | (empty) | path; BED annotation for bedtools coverage |
 | `anno_file_is_unsorted` | false | bool; whether the annotation BED needs sorting |
@@ -530,7 +545,8 @@ config-gated and off by default:
 | `complexity_filter_poly_g=true` | fastp poly-G filter, active only with `colour_chemistry=2` (upstream two-colour gate) |
 | `skip_adapterremoval`, `skip_deduplication`, `run_post_ar_trimming`, `run_trim_bam` | canonical staging/passthrough wiring keeps downstream contracts intact while fastp, AdapterRemoval, post-AR trimming and after-clipping FastQC preserve upstream base-derived output names (`.pG` marker included); `run_trim_bam=true` with `udg_type` none/half routes the trimmed BAM into Qualimap (`qualimap_trimmed`), Sex.DetERRmine prep (`sexdeterrmine_prep_trimmed`), and genotyping (`genotyping_input_trimmed`); `udg_type=full` skips trimming and keeps the deduplicated BAM, matching upstream bamutils channel routing |
 | `damage_calculation_tool=mapdamage`, `run_mapdamage_rescaling`, `run_pmdtools` | alternate damage/QC branches with the upstream flags and fail-closed output checks |
-| `run_genotyping=true` | `pileupcaller` (double/single-stranded twins + eigenstrat coverage), `ug`, `hc`, `freebayes`, `angsd`; `genotyping_source` raw/trimmed/pmd/rescaled is routed through canonical `results/genotyping_input/{sample}.bam` with upstream guards; `run_multivcfanalyzer`, `run_vcf2genome`, `run_bcftools_stats` gate downstream genotyping outputs |
+| `run_genotyping=true` | `pileupcaller` (double/single-stranded twins + eigenstrat coverage), `ug`, `hc`, `freebayes`, `angsd`; `genotyping_source` raw/trimmed/pmd/rescaled is routed through canonical `results/genotyping_input/{sample}.bam` with upstream guards; `gatk_dbsnp` adds `--dbsnp` to UG/HC; `gatk_ug_keep_realign_bam=true` selects the realign-BAM-preserving UG twins; `run_multivcfanalyzer` (plus `additional_vcf_files`), `run_vcf2genome` (plus `vcf2genome_outfile`/`vcf2genome_header`), `run_bcftools_stats` gate downstream genotyping outputs |
+| `snpcapture_bed`, `clip_adapters_list`, `bam_filter_minreadlength` | optional SNP-capture BED for Qualimap `-gff`; AdapterRemoval `--adapter-list` overriding the configured adapter pair in trim branches; post-mapping fragment-length filtering via the bundled `scripts/filter_bam_fragment_length.py` (`discard`/`fastq` branches; 0 = off) |
 | `run_sexdeterrmine`, `run_mtnucratio`, `run_nuclear_contamination`, `run_bedtools_coverage` | optional QC branches; `run_sexdeterrmine` consumes the trimmed BAM when `run_trim_bam=true` and `udg_type` is none/half |
 | endorSpy (unconditional) | runs on `samtools_flagstat` output like upstream; with `run_bam_filtering=true` `endor_spy_filtered` passes pre- and post-filter flagstats to bundled `scripts/endorS.py` for `endogenous_dna` and `endogenous_dna_post`; its MultiQC JSON is always staged |
 | `run_metagenomic_screening`, `run_maltextract` | unmapped-read filtering (`bam_unmapped_type=fastq`), bbduk entropy filter, Kraken2 or MALT classification, optional MaltExtract evaluation |
@@ -549,7 +565,8 @@ Documented limitations and deviations:
   workdir, so `--arg out_dir=...` does not relocate them (no `publishDir`).
 - **Helpers:** the default path is fully provided by `envs/eager.yaml`.
   Upstream helper scripts (`scripts/endorS.py`,
-  `scripts/extract_map_reads.py`, `scripts/print_x_contamination.py`,
+  `scripts/extract_map_reads.py`, `scripts/filter_bam_fragment_length.py`,
+  `scripts/print_x_contamination.py`,
   `scripts/parse_snp_cov.py`, `scripts/kraken_parse.py`,
   `scripts/merge_kraken_res.py`) are bundled verbatim under their MIT
   licenses (see NOTICE.md) and invoked directly; no helper is resolved from
@@ -615,6 +632,105 @@ Documented limitations and deviations:
 - **Crash-safety:** config-gated input staging prevents stale intermediates
   from overriding the active mode; rule-scoped outputs are cleared before
   reruns and validated fail-closed.
+
+Numbered upstream-parameter deviations (P3 audit):
+
+1. Upstream `null` defaults for optional path strings are exposed as empty
+   strings (`snpcapture_bed`, `clip_adapters_list`, `gatk_dbsnp`,
+   `additional_vcf_files`), matching the port's other optional path keys
+   (`pileupcaller_snpfile`, `pileupcaller_bedfile`, `anno_file`,
+   `sexdeterrmine_bedfile`).
+2. `snpcapture_bed` is validated fail-closed in `qualimap`/`qualimap_trimmed`
+   (upstream `checkIfExists` at launch) and passed only to Qualimap bamqc as
+   `-gff`; on-target metrics remain in the Qualimap results directory and are
+   not added to MultiQC, as upstream documents.
+3. `clip_adapters_list` is validated in both AdapterRemoval rules
+   (`adapter_removal`, `adapter_removal_fastp`) and passed as
+   `--adapter-list` only in the trimming branches; `skip_trim=true` still
+   passes `--adapter1 "" --adapter2 ""` and ignores the list, matching
+   upstream.
+4. `bam_filter_minreadlength > 0` runs the bundled upstream
+   `scripts/filter_bam_fragment_length.py` (`-a -l N -o <scratch>/<sample>`)
+   in per-rule `mktemp` scratch for the ported `discard` and `fastq`
+   branches, validates the filtered BAM and moves it to the declared path
+   before indexing. Upstream `keep`/`bam`/`both` `bam_unmapped_type` branches
+   remain unported and fail fast; `discard` keeps its empty unmapped FASTQ
+   placeholder required by the engine output contract.
+5. `gatk_dbsnp` is passed as `--dbsnp` to UnifiedGenotyper (after `-nt`) and
+   HaplotypeCaller (after `-O`), validated fail-closed; the upstream schema
+   note that gzip is not accepted remains the user's responsibility for the
+   file contents.
+6. `gatk_ug_keep_realign_bam=true` selects gated twin rules
+   (`genotyping_ug_keep_realign`, `genotyping_ug_rg_keep_realign`) that run
+   `samtools index` and keep `results/genotyping/{sample}.realign.bam` plus
+   the adjacent `{sample}.realign.bam.bai`; upstream's optional output
+   pattern `*.realign.{bam,bai}` / publish pattern `*realign.bai` is
+   imprecise about the `samtools index` suffix. The default twins remove
+   stale realign BAM/index files before running.
+7. `vcf2genome_outfile` non-empty selects the gated twin
+   `vcf2genome_named_outfile` with upstream names
+   `{sample}_<outfile>.fasta{,_refmod,_uncertainty}.gz`; the value must be a
+   single safe filename component matching `[A-Za-z0-9._-]+` (upstream
+   interpolates an arbitrary string into the filename), otherwise it fails
+   fast. `vcf2genome_header` maps to `-draftname` in both twins (default:
+   sample name). The default `vcf2genome` path and outputs are unchanged.
+8. `additional_vcf_files` accepts one path or wildcard pattern (upstream
+   `Channel.fromPath`, e.g. `'extra/*.vcf.gz'`), supports `.vcf.gz` and plain
+   `.vcf`, and fails fast on no match, a non-file entry, an unsupported
+   suffix, or a workdir basename collision. Copies are staged inside the
+   MultiVCFAnalyzer workdir and removed after the run; upstream checks
+   existence at launch and effectively decompresses only `.vcf.gz` inputs.
+9. The 37 upstream `nextflow.config` keys listed next are not exposed as
+   `[config]` keys; overriding one makes oxo-flow emit its explicit
+   `not a declared [config] key ... It changes nothing` warning rather than
+   silently applying or pretending to support it.
+
+## Unported upstream parameters
+
+The following nf-core/eager 2.5.3 `nextflow.config` parameters are not
+exposed as `[config]` keys. They are listed with their upstream defaults and
+behaviour so the gap is explicit; passing one as an override is reported by
+oxo-flow as an unknown override that changes nothing.
+
+| upstream parameter | upstream default | upstream behaviour | port behaviour |
+|---|---|---|---|
+| `awscli` | null | AWS Batch CLI path (`awscli` config) | not applicable — no AWS Batch integration; ignored with engine warning |
+| `awsqueue` | null | AWS Batch queue name | not applicable — no AWS Batch integration; ignored with engine warning |
+| `awsregion` | "eu-west-1" | AWS Batch region | not applicable — no AWS Batch integration; ignored with engine warning |
+| `bt2_index` | null | path to a prebuilt Bowtie2 index directory/base | unsupported — port builds the Bowtie2 index from `fasta` (`make_bt2_index`) |
+| `bwa_index` | null | path to prebuilt BWA index files | unsupported — port builds the BWA index from `fasta` (`make_bwa_index`) |
+| `config_profile_contact` | false | nf-core institutional config contact shown in summary | not applicable — no nf-core institutional profiles; ignored with engine warning |
+| `config_profile_description` | false | nf-core institutional config description | not applicable — no nf-core institutional profiles; ignored with engine warning |
+| `config_profile_name` | null | nf-core institutional profile name | not applicable — no nf-core institutional profiles; ignored with engine warning |
+| `config_profile_url` | false | nf-core institutional config URL | not applicable — no nf-core institutional profiles; ignored with engine warning |
+| `custom_config_base` | "https://raw.githubusercontent.com/nf-core/configs/${params.custom_config_version}" | base URL for remote nf-core config includes | not applicable — no remote Nextflow config includes; ignored with engine warning |
+| `custom_config_version` | "master" | branch/tag used in `custom_config_base` | not applicable — no remote Nextflow config includes; ignored with engine warning |
+| `database` | null | single combined Kraken2/MALT database path | mapped to the port keys `kraken2_db` / `malt_db`; `database` itself is not exposed |
+| `email` | false | email address for the Nextflow completion summary | not applicable — no email sending; use oxo-flow logs/report; ignored with engine warning |
+| `email_on_fail` | false | email address used when the workflow fails | not applicable — no email sending; use oxo-flow logs/report; ignored with engine warning |
+| `enable_conda` | false | Nextflow conda profile switch | not applicable — oxo-flow builds and runs the conda env spec itself; ignored with engine warning |
+| `fasta_index` | null | path to a prebuilt `.fai` FASTA index | unsupported — port builds the index from `fasta` (`make_fasta_index`) |
+| `genome` | false | iGenomes genome key resolved via `conf/igenomes.config` | not applicable — no iGenomes support; set `fasta`; ignored with engine warning |
+| `genomes` | false | iGenomes genome map loaded from `conf/igenomes.config` | not applicable — no iGenomes support; set `fasta`; ignored with engine warning |
+| `help` | false | print the nf-core help message and exit | not applicable — use `oxo-flow --help` / README; ignored with engine warning |
+| `hostnames` | false | hostname map used for email formatting | not applicable — no email sending; ignored with engine warning |
+| `igenomes_base` | "s3://ngi-igenomes/igenomes" | base path for iGenomes references | not applicable — no iGenomes support; ignored with engine warning |
+| `igenomes_ignore` | true | disable iGenomes config loading | not applicable — iGenomes are never loaded; ignored with engine warning |
+| `input_paths` | null | comma-separated list of input FASTQ/BAM paths | not ported — port uses directory input `raw_reads_dir`; ignored with engine warning |
+| `max_cpus` | 16 | Nextflow per-task CPU clamp in `conf/base.config` | not applicable — port declares per-rule CPU and uses oxo-flow `-j`; ignored with engine warning |
+| `max_memory` | "128.GB" | Nextflow per-task memory clamp in `conf/base.config` | not applicable — port declares per-rule memory; ignored with engine warning |
+| `max_multiqc_email_size` | "25.MB" | maximum MultiQC report size attached to emails | not applicable — no email sending; ignored with engine warning |
+| `max_time` | "240.h" | Nextflow per-task time clamp in `conf/base.config` | not applicable — port declares per-rule time limits; ignored with engine warning |
+| `monochrome_logs` | false | disable ANSI colors in Nextflow logs | not applicable — oxo-flow controls its own logging; ignored with engine warning |
+| `multiqc_config` | false | path to a custom MultiQC config YAML | unsupported — port always uses bundled `assets/multiqc_config.yaml`; ignored with engine warning |
+| `outdir` | "./results" | publishDir output root directory | not applicable — outputs are declared under `results/` in the engine workdir; `out_dir` is accepted as a documented no-op; ignored with engine warning |
+| `plaintext_email` | false | send plaintext instead of HTML email | not applicable — no email sending; ignored with engine warning |
+| `publish_dir_mode` | "copy" | Nextflow publishDir copy/move/link mode | not applicable — no publishDir; outputs are declared rule outputs under `results/`; ignored with engine warning |
+| `schema_ignore_params` | "genomes,input_paths" | nf-core schema validation ignore list | not applicable — nf-core parameter schema is not used; ignored with engine warning |
+| `seq_dict` | null | path to a prebuilt sequence dictionary | unsupported — port builds the dictionary from `fasta` (`make_seq_dict`) |
+| `show_hidden_params` | false | include hidden parameters in nf-core help output | not applicable — no nf-core help renderer; ignored with engine warning |
+| `tracedir` | "${params.outdir}/pipeline_info" | Nextflow trace/timeline/report output directory | not applicable — use oxo-flow run reports/logs; ignored with engine warning |
+| `validate_params` | true | run nf-core JSON-schema parameter validation | not applicable — oxo-flow `validate`/`lint` and the test suite validate the workflow; ignored with engine warning |
 
 ## Test
 
