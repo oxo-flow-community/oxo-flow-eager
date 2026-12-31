@@ -461,8 +461,8 @@ def multiqc_shell_fail_closed_tests(sb):
         files = [
             "results/fastqc/input_fastq/zips/S1_R1_raw_fastqc.zip",
             "results/fastqc/input_fastq/zips/S1_R2_raw_fastqc.zip",
-            "results/fastqc/after_clipping/zips/S1_R1_L0.pe.combined_fastqc.zip",
-            "results/adapterremoval/output/S1_R1_L0.pe.settings",
+            "results/fastqc/after_clipping/zips/S1_R1.fastq_L0.pe.combined_fastqc.zip",
+            "results/adapterremoval/output/S1_R1.fastq_L0.pe.settings",
             "results/samtools/stats/S1_flagstat.stats",
             "results/preseq/S1_PE.mapped.preseq",
             "results/qualimap/S1_rmdup_bamqc/qualimapReport.html",

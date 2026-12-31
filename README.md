@@ -71,10 +71,11 @@ Derived from `main.oxoflow`:
   `input_reads_convert`); downstream rules declare that producer input and
   do not branch on file existence, so stale intermediates cannot override
   the current configuration on a rerun. AdapterRemoval (or post-AR trimming,
-  when `run_post_ar_trimming=true`) output is staged into the canonical
-  mapping-read pair `results/mapping_reads/{sample}_R{1,2}.fastq.gz`
-  (`R2` is an empty placeholder for collapsed single-end mapping); mappers
-  consume that pair and branch on `skip_adapterremoval` to choose collapsed
+  when `run_post_ar_trimming=true`) output keeps the upstream base-derived
+  AdapterRemoval/post-AR names and is staged into the canonical mapping-read
+  pair `results/mapping_reads/{sample}_R{1,2}.fastq.gz` (`R2` is an empty
+  placeholder for collapsed single-end mapping); mappers consume that pair
+  and branch on `skip_adapterremoval` to choose collapsed
   (`samse`/`-U`/`bwa mem` single read) vs paired-end (`sampe`/`-1/-2`/
   `bwa mem` R1+R2) mode.
   BAM input is supported via `bam_input=true` + `input_bam=<path>`, with two
@@ -243,8 +244,18 @@ relocated with it):
   `fasta_index/reference.dict` and `seq_dict/reference.dict`, `bwa_index/`,
   `bt2_index/` (Bowtie2), and `circularmapper_index/` (circularmapper).
 - `read_input/{sample}_R{1,2}.fastq.gz`, `pre_ar_reads/`, `mapping_reads/` —
-  staged canonical inputs; `fastqc/input_fastq/`,
-  `fastqc/after_clipping/`, `adapterremoval/output/`, `FastP/` (poly-G).
+  staged canonical inputs. Preprocessing outputs keep upstream base-derived
+  names: `FastP/` has `{sample}_R{1,2}.fastq.pG.fq.gz` (poly-G filter) and
+  `{sample}_L{lane}_polyg_fastp.json`; `adapterremoval/output/` has
+  `{sample}_R1.fastq_L{lane}.pe.combined.fq.gz` / `.pe.settings` when fastp
+  is off and `{sample}_R1.fastq.pG.fq_L{lane}.pe.combined.fq.gz` /
+  `.pe.settings` when fastp is active; `post_ar_fastq_trimmed/` has
+  `{sample}_L{lane}_R{1,2}_postartrimmed.fq.gz`;
+  `fastqc/after_clipping/` has the corresponding base-derived
+  `*_fastqc.html` and `zips/*_fastqc.zip` (`{sample}_R1.fastq_L{lane}.pe.combined_fastqc`,
+  `{sample}_R1.fastq.pG.fq_L{lane}.pe.combined_fastqc`, or
+  `{sample}_L{lane}_R1_postartrimmed_fastqc`); `fastqc/input_fastq/` has
+  `{sample}_R{1,2}_raw_fastqc.{html,zip}`.
 - `mapping/bwa/{sample}_PE.mapped.bam` (+ `.bai`) — canonical mapped BAM for
   every mapper.
 - `deduplication/{sample}/{sample}_rmdup.bam` (+ `.bai`) and
@@ -501,7 +512,7 @@ taxon/NCBI files; `run_mtnucratio` requires a reference with the `MT` contig
 | `maltextract_megansummary` | false | bool; emit MEGAN summary from MaltExtract |
 | `maltextract_percentidentity` | 85.0 | float; percent identity |
 | `maltextract_topalignment` | false | bool; emit top-alignment output from MaltExtract |
-| `single_stranded` | false | bool; single-stranded library mode (selects single-strand pileupCaller/eigenstrat twins, bam_trim clip set, mapDamage/MALTExtract single-stranded flags; sexdeterrmine scratch symlinks use `_singlestrand.bam` in `SexDet.txt` — not a declared BAM output suffix) |
+| `single_stranded` | false | bool; single-stranded library mode (selects single-strand pileupCaller/eigenstrat twins, bam_trim clip set, mapDamage/MALTExtract single-stranded flags; sexdeterrmine scratch symlinks use upstream base-derived `<bam-base>_singlestrand.bam` labels in `SexDet.txt`, e.g. `{sample}_rmdup_singlestrand.bam` — scratch/SexDet.txt naming only, not a declared BAM output suffix) |
 
 ## Fidelity
 
@@ -517,7 +528,7 @@ config-gated and off by default:
 | `run_lanemerge=true` | merges per-lane raw pairs before clipping; requires oxo-flow >= 0.16.0; all selected samples must be lane-tagged |
 | `bam_input=true` | `input_bam` pass-through into the downstream BAM chain, or with `run_convertinputbam=true` converts BAM to paired FASTQs |
 | `complexity_filter_poly_g=true` | fastp poly-G filter, active only with `colour_chemistry=2` (upstream two-colour gate) |
-| `skip_adapterremoval`, `skip_deduplication`, `run_post_ar_trimming`, `run_trim_bam` | canonical staging/passthrough wiring keeps downstream contracts intact; `run_trim_bam=true` with `udg_type` none/half routes the trimmed BAM into Qualimap (`qualimap_trimmed`), Sex.DetERRmine prep (`sexdeterrmine_prep_trimmed`), and genotyping (`genotyping_input_trimmed`); `udg_type=full` skips trimming and keeps the deduplicated BAM, matching upstream bamutils channel routing |
+| `skip_adapterremoval`, `skip_deduplication`, `run_post_ar_trimming`, `run_trim_bam` | canonical staging/passthrough wiring keeps downstream contracts intact while fastp, AdapterRemoval, post-AR trimming and after-clipping FastQC preserve upstream base-derived output names (`.pG` marker included); `run_trim_bam=true` with `udg_type` none/half routes the trimmed BAM into Qualimap (`qualimap_trimmed`), Sex.DetERRmine prep (`sexdeterrmine_prep_trimmed`), and genotyping (`genotyping_input_trimmed`); `udg_type=full` skips trimming and keeps the deduplicated BAM, matching upstream bamutils channel routing |
 | `damage_calculation_tool=mapdamage`, `run_mapdamage_rescaling`, `run_pmdtools` | alternate damage/QC branches with the upstream flags and fail-closed output checks |
 | `run_genotyping=true` | `pileupcaller` (double/single-stranded twins + eigenstrat coverage), `ug`, `hc`, `freebayes`, `angsd`; `genotyping_source` raw/trimmed/pmd/rescaled is routed through canonical `results/genotyping_input/{sample}.bam` with upstream guards; `run_multivcfanalyzer`, `run_vcf2genome`, `run_bcftools_stats` gate downstream genotyping outputs |
 | `run_sexdeterrmine`, `run_mtnucratio`, `run_nuclear_contamination`, `run_bedtools_coverage` | optional QC branches; `run_sexdeterrmine` consumes the trimmed BAM when `run_trim_bam=true` and `udg_type` is none/half |
@@ -558,9 +569,46 @@ Documented limitations and deviations:
   and `udg_type` none/half the trimmed BAM is genotyped even when
   `genotyping_source=raw`; `udg_type=full` leaves it untrimmed. The port
   mirrors this upstream behavior exactly.
-- **Resources:** upstream labels are baked in (`sc_tiny` 1 CPU/1 GB,
-  `sc_small` 1/4 GB, `sc_medium` 1/8 GB, `mc_small` 2/4 GB, `mc_medium`
-  4/8 GB, default 1 CPU/7 GB/24 h) with identical JVM heaps.
+- **Base-derived preprocessing names:** fastp, AdapterRemoval, post-AR
+  trimming and after-clipping FastQC follow upstream `r1.baseName` naming
+  (`{sample}_R1.fastq.pG.fq.gz` from the canonical
+  `{sample}_R1.fastq.gz` input; AdapterRemoval base
+  `{sample}_R1.fastq.pG.fq_L{lane}.pe` when fastp is active and
+  `{sample}_R1.fastq_L{lane}.pe` otherwise; post-AR
+  `{sample}_L{lane}_R{1,2}_postartrimmed.fq.gz`; FastQC after clipping
+  derives from the actual AR/post-AR input stem). Only
+  `results/pre_ar_reads/` and `results/mapping_reads/` are canonical staging
+  aliases; MultiQC stages the filename matching the active mode.
+- **Sex.DetERRmine BAM labels:** upstream renames each BAM to
+  `${bam.baseName}_${strandedness}strand.bam` (baseName strips only the last
+  extension). The port keeps its canonical prep staging path
+  `results/sexdeterrmine_prep/{sample}.bam` but reconstructs the upstream
+  base in the cohort scratch symlinks: `{sample}_rmdup` for
+  dedup/markduplicates/full-UDG, `{sample}_udg{udg}.trimmed` when
+  `run_trim_bam=true` with `udg_type` none/half, `{sample}.filtered` when
+  `skip_deduplication=true` and `run_bam_filtering=true`, and
+  `{sample}_PE.mapped` when `skip_deduplication=true` without filtering
+  (except BAM pass-through, where upstream `indexinputbam` keeps the
+  user-supplied BAM file name, so the label uses that input's base name);
+  `SexDet.txt` and `sexdeterrmine.json` therefore report the same
+  single-library labels as upstream (upstream multi-library merge labels are
+  not applicable because the port has one library per sample).
+- **Resources:** rule CPU/memory declarations for Java-using rules mirror
+  the upstream process labels (`sc_tiny` 1 CPU/1 GB, `sc_small` 1/4 GB,
+  `sc_medium` 1/8 GB, `mc_small` 2/4 GB, `mc_medium` 4/8 GB; base default
+  1 CPU/7 GB/24 h), and every explicit JVM heap is derived from the rule's
+  full declared task memory exactly as upstream derives it from
+  `task.memory` (whole-GB flags truncate integer MB/1024 like Nextflow
+  `toGiga()`, MB flags use the declared MB): `-Xmx<MB>M` for picard
+  CreateSequenceDictionary and MarkDuplicates; `-Xmx<GB>g` for
+  AdapterRemovalFixPrefix, dedup, damageprofiler, circulargenerator, realignsamfile, picard
+  AddOrReplaceReadGroups, gatk3, vcf2genome, multivcfanalyzer, mtnucratio,
+  bbduk.sh, and MaltExtract; `-J-Xmx<GB>g` for malt-run;
+  `--java-options "-Xmx<GB>G"` for GATK HaplotypeCaller; and
+  `--java-mem-size=<GB>G` for Qualimap bamqc. There is no 3/4 heap cap.
+  FastQC sets no explicit JVM heap flag in the port, matching upstream.
+  Some optional-branch wall-time limits are longer than upstream's 4 h label
+  default.
 - **Gated multi-lane deviation:** merging happens on raw per-lane pairs
   before AdapterRemoval (upstream merges post-AR per-library collapsed
   FASTQs), and R2 is always merged (pure paired-end).

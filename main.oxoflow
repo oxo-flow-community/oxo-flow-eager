@@ -326,7 +326,7 @@ shell = '''
 set -euo pipefail
 mkdir -p results/reference_genome/seq_dict
 rm -f results/reference_genome/seq_dict/reference.dict
-picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m CreateSequenceDictionary R="{input[0]}" O=results/reference_genome/seq_dict/reference.dict
+picard -Xmx$(( {effective_memory_mb} ))M CreateSequenceDictionary R="{input[0]}" O=results/reference_genome/seq_dict/reference.dict
 cp results/reference_genome/seq_dict/reference.dict results/reference_genome/fasta_index/reference.dict
 '''
 tags = ["reference"]
@@ -549,7 +549,9 @@ time_limit = "4h"
 #     (params.complexity_filter_poly_g). Runs only for the upstream
 #     two-colour-chemistry branch. Input is the canonical read-input pair
 #     (no existence-check precedence; stale FastP/convert files cannot
-#     hijack a raw run).
+#     hijack a raw run). Output names follow upstream r1.baseName: the
+#     canonical {sample}_R1.fastq.gz has baseName {sample}_R1.fastq, so
+#     fastp writes {sample}_R1.fastq.pG.fq.gz / {sample}_R2.fastq.pG.fq.gz.
 # ------------------------------------------------------------------
 [[rules]]
 name = "fastp"
@@ -560,8 +562,8 @@ input = [
     "results/read_input/{sample}_R2.fastq.gz",
 ]
 output = [
-    "results/FastP/{sample}_R1.pG.fq.gz",
-    "results/FastP/{sample}_R2.pG.fq.gz",
+    "results/FastP/{sample}_R1.fastq.pG.fq.gz",
+    "results/FastP/{sample}_R2.fastq.pG.fq.gz",
     "results/FastP/{sample}_L{config.lane}_polyg_fastp.json",
 ]
 shell = '''
@@ -575,8 +577,8 @@ rootpath() {
 }
 mkdir -p results/FastP
 cd results/FastP
-rm -f "{sample}_R1.pG.fq.gz" "{sample}_R2.pG.fq.gz" "{sample}_L{config.lane}_polyg_fastp.json"
-fastp --in1 "$(rootpath "{input[0]}")" --in2 "$(rootpath "{input[1]}")" --out1 "{sample}_R1.pG.fq.gz" --out2 "{sample}_R2.pG.fq.gz" -A -g --poly_g_min_len "{config.complexity_filter_poly_g_min}" -Q -L -w {threads} --json "{sample}_L{config.lane}_polyg_fastp.json"
+rm -f "{sample}_R1.fastq.pG.fq.gz" "{sample}_R2.fastq.pG.fq.gz" "{sample}_L{config.lane}_polyg_fastp.json"
+fastp --in1 "$(rootpath "{input[0]}")" --in2 "$(rootpath "{input[1]}")" --out1 "{sample}_R1.fastq.pG.fq.gz" --out2 "{sample}_R2.fastq.pG.fq.gz" -A -g --poly_g_min_len "{config.complexity_filter_poly_g_min}" -Q -L -w {threads} --json "{sample}_L{config.lane}_polyg_fastp.json"
 '''
 tags = ["fastq", "preprocessing"]
 
@@ -596,8 +598,8 @@ name = "pre_ar_reads_fastp"
 description = "Stage the fastp-filtered pair as the canonical pre-AdapterRemoval pair"
 when = "config.complexity_filter_poly_g && config.colour_chemistry == 2 && (!config.bam_input || config.run_convertinputbam)"
 input = [
-    "results/FastP/{sample}_R1.pG.fq.gz",
-    "results/FastP/{sample}_R2.pG.fq.gz",
+    "results/FastP/{sample}_R1.fastq.pG.fq.gz",
+    "results/FastP/{sample}_R2.fastq.pG.fq.gz",
 ]
 output = [
     "results/pre_ar_reads/{sample}_R1.fastq.gz",
@@ -722,24 +724,28 @@ memory = "1G"
 time_limit = "4h"
 
 # ------------------------------------------------------------------
-# R6  ADAPTER_REMOVAL  (mc_small: 2 cpu / 4G / 4h)
+# R6  ADAPTER_REMOVAL / ADAPTER_REMOVAL_FASTP  (mc_small: 2 cpu / 4G / 4h)
 #     Default PE collapse branch verbatim; skip_trim / preserve5p /
 #     mergedonly select the matching upstream AdapterRemoval command and
 #     part list. skip_collapse is not ported and fails fast. Input is the
 #     canonical pre-AR pair (fastp output when active, else read_input);
 #     stale workdir parts and declared outputs are cleared first.
+#     Upstream BASE = "${r1.baseName}_L${lane}.pe": fastp off uses
+#     {sample}_R1.fastq_L{lane}.pe, fastp on uses the fastp output base
+#     {sample}_R1.fastq.pG.fq_L{lane}.pe. Two mutually exclusive rules
+#     preserve both upstream base-derived names.
 # ------------------------------------------------------------------
 [[rules]]
 name = "adapter_removal"
-description = "Adapter clipping and paired-end read merging with AdapterRemoval + AdapterRemovalFixPrefix (PE collapse branch)"
-when = "!config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam)"
+description = "Adapter clipping and paired-end read merging with AdapterRemoval + AdapterRemovalFixPrefix (PE collapse branch; fastp off, upstream r1.baseName naming)"
+when = "!config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam) && (!config.complexity_filter_poly_g || config.colour_chemistry != 2)"
 input = [
     "results/pre_ar_reads/{sample}_R1.fastq.gz",
     "results/pre_ar_reads/{sample}_R2.fastq.gz",
 ]
 output = [
-    "results/adapterremoval/output/{sample}_R1_L{config.lane}.pe.combined.fq.gz",
-    "results/adapterremoval/output/{sample}_R1_L{config.lane}.pe.settings",
+    "results/adapterremoval/output/{sample}_R1.fastq_L{config.lane}.pe.combined.fq.gz",
+    "results/adapterremoval/output/{sample}_R1.fastq_L{config.lane}.pe.settings",
 ]
 shell = '''
 set -euo pipefail
@@ -756,7 +762,7 @@ if [ "{config.skip_collapse}" = "true" ]; then
 fi
 R1="$(rootpath "{input[0]}")"
 R2="$(rootpath "{input[1]}")"
-BASE={sample}_R1_L{config.lane}.pe
+BASE={sample}_R1.fastq_L{config.lane}.pe
 mkdir -p results/adapterremoval/output
 cd results/adapterremoval
 rm -f "$BASE".*.gz "$BASE.settings" "output/$BASE.combined.fq.gz" "output/$BASE.settings" "output/$BASE.combined.tmp.fq.gz"
@@ -789,7 +795,77 @@ cat "${PARTS[@]}" > "output/$BASE.combined.tmp.fq.gz"
 mv "$BASE.settings" "output/$BASE.settings"
 PIGZ_THREADS=$(( {threads} - 1 ))
 if [ "$PIGZ_THREADS" -lt 1 ]; then PIGZ_THREADS=1; fi
-AdapterRemovalFixPrefix -Xmx$(( {effective_memory_mb} * 3 / 4 ))m "output/$BASE.combined.tmp.fq.gz" | pigz -p "$PIGZ_THREADS" > "output/$BASE.combined.fq.gz"
+AdapterRemovalFixPrefix -Xmx$(( {effective_memory_mb} / 1024 ))g "output/$BASE.combined.tmp.fq.gz" | pigz -p "$PIGZ_THREADS" > "output/$BASE.combined.fq.gz"
+rm -f "output/$BASE.combined.tmp.fq.gz"
+'''
+tags = ["preprocessing", "adapter-trimming"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "adapter_removal_fastp"
+description = "Adapter clipping and paired-end read merging with AdapterRemoval + AdapterRemovalFixPrefix (PE collapse branch; fastp active, upstream .pG r1.baseName naming)"
+when = "!config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam) && config.complexity_filter_poly_g && config.colour_chemistry == 2"
+input = [
+    "results/pre_ar_reads/{sample}_R1.fastq.gz",
+    "results/pre_ar_reads/{sample}_R2.fastq.gz",
+]
+output = [
+    "results/adapterremoval/output/{sample}_R1.fastq.pG.fq_L{config.lane}.pe.combined.fq.gz",
+    "results/adapterremoval/output/{sample}_R1.fastq.pG.fq_L{config.lane}.pe.settings",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+if [ "{config.skip_collapse}" = "true" ]; then
+  echo "[oxo-flow-eager] error: skip_collapse=true is not supported by this port (it changes AdapterRemoval output to a paired-end pair; use skip_adapterremoval=true to map paired-end reads instead)." >&2
+  exit 1
+fi
+R1="$(rootpath "{input[0]}")"
+R2="$(rootpath "{input[1]}")"
+BASE={sample}_R1.fastq.pG.fq_L{config.lane}.pe
+mkdir -p results/adapterremoval/output
+cd results/adapterremoval
+rm -f "$BASE".*.gz "$BASE.settings" "output/$BASE.combined.fq.gz" "output/$BASE.settings" "output/$BASE.combined.tmp.fq.gz"
+AR=(AdapterRemoval --file1 "$R1" --file2 "$R2" --basename "$BASE" --gzip --threads {threads} --qualitymax {config.qualitymax} --collapse)
+if [ "{config.preserve5p}" = "true" ]; then AR+=(--preserve5p); fi
+if [ "{config.skip_trim}" = "true" ]; then
+  AR+=(--adapter1 "" --adapter2 "")
+else
+  AR+=(--trimns --trimqualities --adapter1 {config.clip_forward_adaptor} --adapter2 {config.clip_reverse_adaptor} --minlength {config.clip_readlength} --minquality {config.clip_min_read_quality} --minadapteroverlap {config.min_adap_overlap})
+fi
+"${AR[@]}"
+if [ "{config.skip_trim}" = "true" ]; then
+  if [ "{config.mergedonly}" = "true" ]; then
+    PARTS=("$BASE.collapsed.gz")
+  else
+    PARTS=("$BASE.collapsed.gz" "$BASE.pair1.truncated.gz" "$BASE.pair2.truncated.gz")
+  fi
+elif [ "{config.mergedonly}" = "true" ]; then
+  if [ "{config.preserve5p}" = "true" ]; then
+    PARTS=("$BASE.collapsed.gz")
+  else
+    PARTS=("$BASE.collapsed.gz" "$BASE.collapsed.truncated.gz")
+  fi
+elif [ "{config.preserve5p}" = "true" ]; then
+  PARTS=("$BASE.collapsed.gz" "$BASE.singleton.truncated.gz" "$BASE.pair1.truncated.gz" "$BASE.pair2.truncated.gz")
+else
+  PARTS=("$BASE.collapsed.gz" "$BASE.collapsed.truncated.gz" "$BASE.singleton.truncated.gz" "$BASE.pair1.truncated.gz" "$BASE.pair2.truncated.gz")
+fi
+cat "${PARTS[@]}" > "output/$BASE.combined.tmp.fq.gz"
+mv "$BASE.settings" "output/$BASE.settings"
+PIGZ_THREADS=$(( {threads} - 1 ))
+if [ "$PIGZ_THREADS" -lt 1 ]; then PIGZ_THREADS=1; fi
+AdapterRemovalFixPrefix -Xmx$(( {effective_memory_mb} / 1024 ))g "output/$BASE.combined.tmp.fq.gz" | pigz -p "$PIGZ_THREADS" > "output/$BASE.combined.fq.gz"
 rm -f "output/$BASE.combined.tmp.fq.gz"
 '''
 tags = ["preprocessing", "adapter-trimming"]
@@ -801,10 +877,12 @@ time_limit = "4h"
 
 # ------------------------------------------------------------------
 # R6b  MAPPING_READS_* — canonical mapping-read contract (R1/R2 pair)
-#      Four mutually exclusive producers stage the exact reads the
+#      Five mutually exclusive producers stage the exact reads the
 #      mapper must align:
-#        - AdapterRemoval combined read (collapsed single-end; R2 is an
-#          empty placeholder ignored by the collapsed mapper branch)
+#        - AdapterRemoval combined read, fastp off (collapsed single-end;
+#          R2 is an empty placeholder ignored by the collapsed mapper
+#          branch)
+#        - AdapterRemoval combined read, fastp on (same, with .pG base)
 #        - post_ar_fastq_trimming R1 when run_post_ar_trimming=true
 #        - pre_ar_reads pair when skip_adapterremoval=true
 #        - post_ar_fastq_trimming_noar pair when skip_adapterremoval and
@@ -813,9 +891,39 @@ time_limit = "4h"
 # ------------------------------------------------------------------
 [[rules]]
 name = "mapping_reads_ar"
-description = "Stage the AdapterRemoval combined read as the canonical mapping-read pair"
-when = "!config.skip_adapterremoval && !config.run_post_ar_trimming && (!config.bam_input || config.run_convertinputbam)"
-input = ["results/adapterremoval/output/{sample}_R1_L{config.lane}.pe.combined.fq.gz"]
+description = "Stage the AdapterRemoval combined read as the canonical mapping-read pair (fastp off)"
+when = "!config.skip_adapterremoval && !config.run_post_ar_trimming && (!config.bam_input || config.run_convertinputbam) && (!config.complexity_filter_poly_g || config.colour_chemistry != 2)"
+input = ["results/adapterremoval/output/{sample}_R1.fastq_L{config.lane}.pe.combined.fq.gz"]
+output = [
+    "results/mapping_reads/{sample}_R1.fastq.gz",
+    "results/mapping_reads/{sample}_R2.fastq.gz",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/mapping_reads
+rm -f results/mapping_reads/{sample}_R1.fastq.gz results/mapping_reads/{sample}_R2.fastq.gz
+cp "$(rootpath "{input[0]}")" results/mapping_reads/{sample}_R1.fastq.gz
+: > results/mapping_reads/{sample}_R2.fastq.gz
+'''
+tags = ["fastq", "preprocessing"]
+
+[rules.resources]
+threads = 1
+memory = "1G"
+time_limit = "4h"
+
+[[rules]]
+name = "mapping_reads_ar_fastp"
+description = "Stage the AdapterRemoval combined read as the canonical mapping-read pair (fastp active, upstream .pG base)"
+when = "!config.skip_adapterremoval && !config.run_post_ar_trimming && (!config.bam_input || config.run_convertinputbam) && config.complexity_filter_poly_g && config.colour_chemistry == 2"
+input = ["results/adapterremoval/output/{sample}_R1.fastq.pG.fq_L{config.lane}.pe.combined.fq.gz"]
 output = [
     "results/mapping_reads/{sample}_R1.fastq.gz",
     "results/mapping_reads/{sample}_R2.fastq.gz",
@@ -938,20 +1046,23 @@ memory = "1G"
 time_limit = "4h"
 
 # ------------------------------------------------------------------
-# R7  FASTQC_AFTER_CLIPPING  (mc_small: 2 cpu / 4G / 4h)
-#     fastqc on the canonical mapping read (AdapterRemoval output, or
-#     the post-AR trimmed read when run_post_ar_trimming=true), zips to
-#     zips/ under the stable combined-report names. Skipped when
-#     AdapterRemoval is skipped, matching upstream.
+# R7  FASTQC_AFTER_CLIPPING / _FASTP / _POSTAR  (mc_small: 2 cpu / 4G / 4h)
+#     Upstream runs FastQC directly on the clipped or post-AR read and
+#     publishes <fastqc-stripped-input>_fastqc.{zip,html} (zips in zips/).
+#     Three mutually exclusive rules preserve the upstream base names:
+#       fastp off, post-AR off -> {sample}_R1.fastq_L{lane}.pe.combined_fastqc
+#       fastp on,  post-AR off -> {sample}_R1.fastq.pG.fq_L{lane}.pe.combined_fastqc
+#       post-AR on             -> {sample}_L{lane}_R1_postartrimmed_fastqc
+#     Skipped when AdapterRemoval is skipped, matching upstream.
 # ------------------------------------------------------------------
 [[rules]]
 name = "fastqc_after_clipping"
-description = "FastQC on the adapter-clipped/merged (or post-AR trimmed) reads"
-when = "!config.skip_adapterremoval && !config.skip_fastqc && (!config.bam_input || config.run_convertinputbam)"
-input = ["results/mapping_reads/{sample}_R1.fastq.gz"]
+description = "FastQC on the fastp-off AdapterRemoval combined read (upstream base-derived name)"
+when = "!config.skip_adapterremoval && !config.skip_fastqc && !config.run_post_ar_trimming && (!config.bam_input || config.run_convertinputbam) && (!config.complexity_filter_poly_g || config.colour_chemistry != 2)"
+input = ["results/adapterremoval/output/{sample}_R1.fastq_L{config.lane}.pe.combined.fq.gz"]
 output = [
-    "results/fastqc/after_clipping/zips/{sample}_R1_L{config.lane}.pe.combined_fastqc.zip",
-    "results/fastqc/after_clipping/{sample}_R1_L{config.lane}.pe.combined_fastqc.html",
+    "results/fastqc/after_clipping/zips/{sample}_R1.fastq_L{config.lane}.pe.combined_fastqc.zip",
+    "results/fastqc/after_clipping/{sample}_R1.fastq_L{config.lane}.pe.combined_fastqc.html",
 ]
 shell = '''
 set -euo pipefail
@@ -964,12 +1075,107 @@ rootpath() {
 }
 mkdir -p results/fastqc/after_clipping/zips
 cd results/fastqc/after_clipping
-rm -f {sample}_R1_fastqc.zip {sample}_R1_fastqc.html \
-      "{sample}_R1_L{config.lane}.pe.combined_fastqc.html" \
-      "zips/{sample}_R1_L{config.lane}.pe.combined_fastqc.zip"
-fastqc -t {threads} -q -o . "$(rootpath "{input[0]}")"
-mv {sample}_R1_fastqc.zip "zips/{sample}_R1_L{config.lane}.pe.combined_fastqc.zip"
-mv {sample}_R1_fastqc.html "{sample}_R1_L{config.lane}.pe.combined_fastqc.html"
+BASE="{sample}_R1.fastq_L{config.lane}.pe.combined_fastqc"
+rm -f "$BASE.zip" "$BASE.html" "zips/$BASE.zip"
+if ! fastqc -t {threads} -q -o . "$(rootpath "{input[0]}")"; then
+  rm -f "$BASE.zip" "$BASE.html" "zips/$BASE.zip"
+  echo "[oxo-flow-eager] error: fastqc failed for {input[0]}." >&2
+  exit 1
+fi
+if [ ! -s "$BASE.zip" ] || [ ! -s "$BASE.html" ]; then
+  rm -f "$BASE.zip" "$BASE.html" "zips/$BASE.zip"
+  echo "[oxo-flow-eager] error: fastqc did not produce non-empty $BASE.zip/$BASE.html." >&2
+  exit 1
+fi
+mv "$BASE.zip" "zips/$BASE.zip"
+test -s "zips/$BASE.zip"
+test -s "$BASE.html"
+'''
+tags = ["qc", "fastq"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "fastqc_after_clipping_fastp"
+description = "FastQC on the fastp-active AdapterRemoval combined read (upstream .pG base-derived name)"
+when = "!config.skip_adapterremoval && !config.skip_fastqc && !config.run_post_ar_trimming && (!config.bam_input || config.run_convertinputbam) && config.complexity_filter_poly_g && config.colour_chemistry == 2"
+input = ["results/adapterremoval/output/{sample}_R1.fastq.pG.fq_L{config.lane}.pe.combined.fq.gz"]
+output = [
+    "results/fastqc/after_clipping/zips/{sample}_R1.fastq.pG.fq_L{config.lane}.pe.combined_fastqc.zip",
+    "results/fastqc/after_clipping/{sample}_R1.fastq.pG.fq_L{config.lane}.pe.combined_fastqc.html",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/fastqc/after_clipping/zips
+cd results/fastqc/after_clipping
+BASE="{sample}_R1.fastq.pG.fq_L{config.lane}.pe.combined_fastqc"
+rm -f "$BASE.zip" "$BASE.html" "zips/$BASE.zip"
+if ! fastqc -t {threads} -q -o . "$(rootpath "{input[0]}")"; then
+  rm -f "$BASE.zip" "$BASE.html" "zips/$BASE.zip"
+  echo "[oxo-flow-eager] error: fastqc failed for {input[0]}." >&2
+  exit 1
+fi
+if [ ! -s "$BASE.zip" ] || [ ! -s "$BASE.html" ]; then
+  rm -f "$BASE.zip" "$BASE.html" "zips/$BASE.zip"
+  echo "[oxo-flow-eager] error: fastqc did not produce non-empty $BASE.zip/$BASE.html." >&2
+  exit 1
+fi
+mv "$BASE.zip" "zips/$BASE.zip"
+test -s "zips/$BASE.zip"
+test -s "$BASE.html"
+'''
+tags = ["qc", "fastq"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "fastqc_after_clipping_postar"
+description = "FastQC on the post-AR trimmed read (upstream postartrimmed base-derived name)"
+when = "!config.skip_adapterremoval && !config.skip_fastqc && config.run_post_ar_trimming && (!config.bam_input || config.run_convertinputbam)"
+input = ["results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz"]
+output = [
+    "results/fastqc/after_clipping/zips/{sample}_L{config.lane}_R1_postartrimmed_fastqc.zip",
+    "results/fastqc/after_clipping/{sample}_L{config.lane}_R1_postartrimmed_fastqc.html",
+]
+shell = '''
+set -euo pipefail
+ROOT=$PWD
+rootpath() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$ROOT" "$1" ;;
+  esac
+}
+mkdir -p results/fastqc/after_clipping/zips
+cd results/fastqc/after_clipping
+BASE="{sample}_L{config.lane}_R1_postartrimmed_fastqc"
+rm -f "$BASE.zip" "$BASE.html" "zips/$BASE.zip"
+if ! fastqc -t {threads} -q -o . "$(rootpath "{input[0]}")"; then
+  rm -f "$BASE.zip" "$BASE.html" "zips/$BASE.zip"
+  echo "[oxo-flow-eager] error: fastqc failed for {input[0]}." >&2
+  exit 1
+fi
+if [ ! -s "$BASE.zip" ] || [ ! -s "$BASE.html" ]; then
+  rm -f "$BASE.zip" "$BASE.html" "zips/$BASE.zip"
+  echo "[oxo-flow-eager] error: fastqc did not produce non-empty $BASE.zip/$BASE.html." >&2
+  exit 1
+fi
+mv "$BASE.zip" "zips/$BASE.zip"
+test -s "zips/$BASE.zip"
+test -s "$BASE.html"
 '''
 tags = ["qc", "fastq"]
 
@@ -1096,7 +1302,7 @@ rootpath() {
 mkdir -p results/deduplication/{sample}
 cd results/deduplication/{sample}
 rm -f {sample}_rmdup.bam {sample}_rmdup.bam.bai {sample}_rmdup.metrics
-picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m MarkDuplicates INPUT="$(rootpath "{input[0]}")" OUTPUT={sample}_rmdup.bam REMOVE_DUPLICATES=TRUE AS=TRUE METRICS_FILE="{sample}_rmdup.metrics" VALIDATION_STRINGENCY=SILENT
+picard -Xmx$(( {effective_memory_mb} ))M MarkDuplicates INPUT="$(rootpath "{input[0]}")" OUTPUT={sample}_rmdup.bam REMOVE_DUPLICATES=TRUE AS=TRUE METRICS_FILE="{sample}_rmdup.metrics" VALIDATION_STRINGENCY=SILENT
 if [ "{config.large_ref}" = "true" ]; then
   samtools index -c {sample}_rmdup.bam {sample}_rmdup.bam.bai
 else
@@ -1132,7 +1338,7 @@ rootpath() {
 mkdir -p results/deduplication/{sample}
 cd results/deduplication/{sample}
 rm -f {sample}_rmdup.bam {sample}_rmdup.bam.bai {sample}_rmdup.metrics
-picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m MarkDuplicates INPUT="$(rootpath "{input[0]}")" OUTPUT={sample}_rmdup.bam REMOVE_DUPLICATES=TRUE AS=TRUE METRICS_FILE="{sample}_rmdup.metrics" VALIDATION_STRINGENCY=SILENT
+picard -Xmx$(( {effective_memory_mb} ))M MarkDuplicates INPUT="$(rootpath "{input[0]}")" OUTPUT={sample}_rmdup.bam REMOVE_DUPLICATES=TRUE AS=TRUE METRICS_FILE="{sample}_rmdup.metrics" VALIDATION_STRINGENCY=SILENT
 if [ "{config.large_ref}" = "true" ]; then
   samtools index -c {sample}_rmdup.bam {sample}_rmdup.bam.bai
 else
@@ -1180,7 +1386,7 @@ rm -f {sample}.bam {sample}_rmdup.bam {sample}_rmdup.bam.bai {sample}.hist {samp
 TREAT_MERGED=""
 if [ "{config.dedup_all_merged}" = "true" ]; then TREAT_MERGED="-m"; fi
 cp "$(rootpath "{input[0]}")" {sample}.bam
-dedup -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -i {sample}.bam $TREAT_MERGED -o . -u
+dedup -Xmx$(( {effective_memory_mb} / 1024 ))g -i {sample}.bam $TREAT_MERGED -o . -u
 mv *.log dedup.log
 samtools sort -@ {threads} "{sample}"_rmdup.bam -o "{sample}"_rmdup.bam
 if [ "{config.large_ref}" = "true" ]; then
@@ -1222,7 +1428,7 @@ rm -f {sample}.bam {sample}_rmdup.bam {sample}_rmdup.bam.bai {sample}.hist {samp
 TREAT_MERGED=""
 if [ "{config.dedup_all_merged}" = "true" ]; then TREAT_MERGED="-m"; fi
 cp "$(rootpath "{input[0]}")" {sample}.bam
-dedup -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -i {sample}.bam $TREAT_MERGED -o . -u
+dedup -Xmx$(( {effective_memory_mb} / 1024 ))g -i {sample}.bam $TREAT_MERGED -o . -u
 mv *.log dedup.log
 samtools sort -@ {threads} "{sample}"_rmdup.bam -o "{sample}"_rmdup.bam
 if [ "{config.large_ref}" = "true" ]; then
@@ -1473,7 +1679,7 @@ rootpath() {
 mkdir -p results/damageprofiler
 cd results/damageprofiler
 rm -rf "{sample}_rmdup"
-damageprofiler -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -i "$(rootpath "{input[0]}")" -r "$(rootpath "{input[1]}")" -l {config.damageprofiler_length} -t {config.damageprofiler_threshold} -o . -yaxis_damageplot {config.damageprofiler_yaxis}
+damageprofiler -Xmx$(( {effective_memory_mb} / 1024 ))g -i "$(rootpath "{input[0]}")" -r "$(rootpath "{input[1]}")" -l {config.damageprofiler_length} -t {config.damageprofiler_threshold} -o . -yaxis_damageplot {config.damageprofiler_yaxis}
 '''
 tags = ["qc", "ancient-dna"]
 
@@ -1514,7 +1720,7 @@ rootpath() {
 mkdir -p results/qualimap
 cd results/qualimap
 rm -rf "{sample}_rmdup_bamqc"
-qualimap bamqc -bam "$(rootpath "{input[0]}")" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" --java-mem-size=$(( {effective_memory_mb} * 3 / 4 ))M
+qualimap bamqc -bam "$(rootpath "{input[0]}")" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" --java-mem-size=$(( {effective_memory_mb} / 1024 ))G
 '''
 tags = ["qc", "bam"]
 
@@ -1541,7 +1747,7 @@ rootpath() {
 mkdir -p results/qualimap
 cd results/qualimap
 rm -rf "{sample}_rmdup_bamqc"
-qualimap bamqc -bam "$(rootpath "{input[0]}")" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" --java-mem-size=$(( {effective_memory_mb} * 3 / 4 ))M
+qualimap bamqc -bam "$(rootpath "{input[0]}")" -nt {threads} -outdir {sample}_rmdup_bamqc -outformat "HTML" --java-mem-size=$(( {effective_memory_mb} / 1024 ))G
 '''
 tags = ["qc", "bam"]
 
@@ -2157,12 +2363,18 @@ depends_on = [
     "lanemerge",
     "lanemerge_r2",
     "adapter_removal",
+    "adapter_removal_fastp",
     "fastqc_after_clipping",
+    "fastqc_after_clipping_fastp",
+    "fastqc_after_clipping_postar",
+    "post_ar_fastq_trimming",
+    "post_ar_fastq_trimming_fastp",
     "bwa_aln",
     "bwamem",
     "bowtie2",
     "circularmapper",
     "mapping_reads_ar",
+    "mapping_reads_ar_fastp",
     "mapping_reads_postar",
     "mapping_reads_prear",
     "mapping_reads_postar_noar",
@@ -2250,12 +2462,24 @@ if [ "{config.skip_fastqc}" != "true" ] && { [ "{config.bam_input}" != "true" ] 
 fi
 if [ "{config.skip_adapterremoval}" != "true" ] && [ "{config.skip_fastqc}" != "true" ] && { [ "{config.bam_input}" != "true" ] || [ "{config.run_convertinputbam}" = "true" ]; }; then
   for s in $SAMPLES; do
-    stage_file fastqc "$ROOT/results/fastqc/after_clipping/zips/${s}_R1_L${LANE}.pe.combined_fastqc.zip"
+    if [ "{config.run_post_ar_trimming}" = "true" ]; then
+      FQC_ZIP="${s}_L${LANE}_R1_postartrimmed_fastqc.zip"
+    elif [ "{config.complexity_filter_poly_g}" = "true" ] && [ "{config.colour_chemistry}" = "2" ]; then
+      FQC_ZIP="${s}_R1.fastq.pG.fq_L${LANE}.pe.combined_fastqc.zip"
+    else
+      FQC_ZIP="${s}_R1.fastq_L${LANE}.pe.combined_fastqc.zip"
+    fi
+    stage_file fastqc "$ROOT/results/fastqc/after_clipping/zips/$FQC_ZIP"
   done
 fi
 if [ "{config.skip_adapterremoval}" != "true" ] && { [ "{config.bam_input}" != "true" ] || [ "{config.run_convertinputbam}" = "true" ]; }; then
   for s in $SAMPLES; do
-    stage_file adapter_removal "$ROOT/results/adapterremoval/output/${s}_R1_L${LANE}.pe.settings"
+    if [ "{config.complexity_filter_poly_g}" = "true" ] && [ "{config.colour_chemistry}" = "2" ]; then
+      AR_SETTINGS="${s}_R1.fastq.pG.fq_L${LANE}.pe.settings"
+    else
+      AR_SETTINGS="${s}_R1.fastq_L${LANE}.pe.settings"
+    fi
+    stage_file adapter_removal "$ROOT/results/adapterremoval/output/$AR_SETTINGS"
   done
 fi
 if [ "{config.mapper}" = "bowtie2" ] && { [ "{config.bam_input}" != "true" ] || [ "{config.run_convertinputbam}" = "true" ]; }; then

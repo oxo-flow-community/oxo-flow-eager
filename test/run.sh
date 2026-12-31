@@ -134,7 +134,7 @@ echo "==> stale intermediate precedence dry-run (stale files present, raw config
 mkdir -p results/convert_bam results/lanemerging results/FastP
 : > results/convert_bam/S1_R1.fastq.gz
 : > results/lanemerging/S1_R1_lanemerged.fq.gz
-: > results/FastP/S1_R1.pG.fq.gz
+: > results/FastP/S1_R1.fastq.pG.fq.gz
 "$OXO" dry-run main.oxoflow --samples first:1 --rerun > "$DRYRUN_DIR/dryrun-stale.txt" 2>&1
 grep -qE "^  [0-9]+\. input_reads_raw_cohort_S1  \[run" "$DRYRUN_DIR/dryrun-stale.txt" \
   || { echo "stale intermediates hijacked raw-mode input staging"; exit 1; }
@@ -151,5 +151,8 @@ python3 test/test_audit_2026_12_21.py --engine "$OXO"
 
 echo "==> executed 2026-12-30 audit tests (endorSpy unconditional, bundled helpers, trim/source routing)"
 python3 test/test_audit_2026_12_30.py --engine "$OXO"
+
+echo "==> executed 2026-12-31 audit tests (SexDet labels, base-derived naming, full-memory Java heaps)"
+python3 test/test_audit_2026_12_31.py --engine "$OXO"
 
 echo "PASS"

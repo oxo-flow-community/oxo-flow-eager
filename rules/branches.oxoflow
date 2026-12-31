@@ -289,7 +289,7 @@ mkdir -p results/reference_genome/circularmapper_index
 cd results/reference_genome/circularmapper_index
 rm -f "reference_${EXT}.fa"* "$MARKER" reference.fa
 cp "$OLDPWD/{input[0]}" reference.fa
-circulargenerator -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e "$EXT" -i reference.fa -s {config.circulartarget}
+circulargenerator -Xmx$(( {effective_memory_mb} / 1024 ))g -e "$EXT" -i reference.fa -s {config.circulartarget}
 # Real circularmapper 1.93.5 exits 0 and writes an UNMODIFIED elongated FASTA
 # copy plus a 0-byte changed-sequence marker when the target contig is
 # absent. The marker is written iff the target was actually elongated; keep
@@ -311,8 +311,8 @@ bwa index "$ELONG"
 tags = ["reference"]
 
 [rules.resources]
-threads = 2
-memory = "4G"
+threads = 1
+memory = "8G"
 time_limit = "4h"
 
 [[rules]]
@@ -374,7 +374,7 @@ fi
 (
   cd "$SCRATCH"
   # shellcheck disable=SC2086
-  realignsamfile -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -e {config.circularextension} -i tmp.out -r "$REF" $FILTER
+  realignsamfile -Xmx$(( {effective_memory_mb} / 1024 ))g -e {config.circularextension} -i tmp.out -r "$REF" $FILTER
 )
 samtools sort -@ "$SORT_THREADS" -O bam "$SCRATCH/tmp_realigned.bam" > {sample}_PE.mapped.bam
 if [ "{config.large_ref}" = "true" ]; then
@@ -387,7 +387,7 @@ tags = ["mapping"]
 
 [rules.resources]
 threads = 4
-memory = "4G"
+memory = "8G"
 time_limit = "24h"
 
 # ------------------------------------------------------------------
@@ -860,17 +860,40 @@ memory = "4G"
 time_limit = "24h"
 
 # ------------------------------------------------------------------
-# B14  POST_AR_FASTQ_TRIMMING (params.run_post_ar_trimming)
+# B14  POST_AR_FASTQ_TRIMMING / _FASTP (params.run_post_ar_trimming)
 #      Default: collapsed combined read (single --in1) after
-#      AdapterRemoval. _noar: upstream's PE branch when
-#      skip_adapterremoval=true, trimming the canonical pre-AR pair with
-#      post_ar_trim_front2/tail2 and emitting both R1 and R2.
+#      AdapterRemoval. The input name is the upstream AdapterRemoval base:
+#      fastp off consumes {sample}_R1.fastq_L{lane}.pe.combined.fq.gz;
+#      fastp on consumes {sample}_R1.fastq.pG.fq_L{lane}.pe.combined.fq.gz.
+#      Output is upstream's fixed ${libraryid}_L${lane}_R1_postartrimmed.fq.gz
+#      name (independent of the fastp base). _noar: upstream's PE branch
+#      when skip_adapterremoval=true, trimming the canonical pre-AR pair
+#      with post_ar_trim_front2/tail2 and emitting both R1 and R2.
 # ------------------------------------------------------------------
 [[rules]]
 name = "post_ar_fastq_trimming"
-description = "fastp post-AdapterRemoval trimming (upstream post_ar_fastq_trimming, PE-collapse branch: single --in1 on the combined fastq)"
-when = "config.run_post_ar_trimming && !config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam)"
-input = ["results/adapterremoval/output/{sample}_R1_L{config.lane}.pe.combined.fq.gz"]
+description = "fastp post-AdapterRemoval trimming (upstream post_ar_fastq_trimming, PE-collapse branch: single --in1 on the fastp-off combined fastq)"
+when = "config.run_post_ar_trimming && !config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam) && (!config.complexity_filter_poly_g || config.colour_chemistry != 2)"
+input = ["results/adapterremoval/output/{sample}_R1.fastq_L{config.lane}.pe.combined.fq.gz"]
+output = ["results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz"]
+shell = '''
+set -euo pipefail
+mkdir -p results/post_ar_fastq_trimmed
+rm -f results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz
+fastp --in1 "{input[0]}" --trim_front1 {config.post_ar_trim_front} --trim_tail1 {config.post_ar_trim_tail} -A -G -Q -L -w {threads} --out1 "results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz"
+'''
+tags = ["fastq", "preprocessing"]
+
+[rules.resources]
+threads = 2
+memory = "4G"
+time_limit = "4h"
+
+[[rules]]
+name = "post_ar_fastq_trimming_fastp"
+description = "fastp post-AdapterRemoval trimming (upstream post_ar_fastq_trimming, PE-collapse branch: single --in1 on the fastp-active .pG combined fastq)"
+when = "config.run_post_ar_trimming && !config.skip_adapterremoval && (!config.bam_input || config.run_convertinputbam) && config.complexity_filter_poly_g && config.colour_chemistry == 2"
+input = ["results/adapterremoval/output/{sample}_R1.fastq.pG.fq_L{config.lane}.pe.combined.fq.gz"]
 output = ["results/post_ar_fastq_trimmed/{sample}_L{config.lane}_R1_postartrimmed.fq.gz"]
 shell = '''
 set -euo pipefail
@@ -1003,7 +1026,7 @@ if [ ! -s "{input[1]}" ]; then
   echo "[oxo-flow-eager] error: canonical genotyping input BAM index missing: {input[1]}" >&2
   exit 1
 fi
-picard -Xmx$(( {effective_memory_mb} * 3 / 4 ))m AddOrReplaceReadGroups I="{input[0]}" O="results/genotyping/{sample}_rg.bam" RGID=1 RGLB="{sample}_rg" RGPL=illumina RGPU=4410 RGSM="{sample}_rg" VALIDATION_STRINGENCY=LENIENT
+picard -Xmx$(( {effective_memory_mb} / 1024 ))g AddOrReplaceReadGroups I="{input[0]}" O="results/genotyping/{sample}_rg.bam" RGID=1 RGLB="{sample}_rg" RGPL=illumina RGPU=4410 RGSM="{sample}_rg" VALIDATION_STRINGENCY=LENIENT
 if [ "{config.large_ref}" = "true" ]; then
   samtools index -c "results/genotyping/{sample}_rg.bam" "results/genotyping/{sample}_rg.bam.bai"
 else
@@ -1014,7 +1037,7 @@ tags = ["genotyping", "bam"]
 
 [rules.resources]
 threads = 1
-memory = "4G"
+memory = "1G"
 time_limit = "8h"
 
 # ------------------------------------------------------------------
@@ -1041,9 +1064,9 @@ if [ ! -s "$OLDPWD/{input[1]}" ]; then
 fi
 DBQ=""
 if [ -n "{config.gatk_ug_defaultbasequalities}" ]; then DBQ="--defaultBaseQualities {config.gatk_ug_defaultbasequalities}"; fi
-gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals $DBQ
-gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T IndelRealigner -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -targetIntervals {sample}.intervals -o {sample}.realign.bam $DBQ
-gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} $DBQ
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals $DBQ
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T IndelRealigner -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -targetIntervals {sample}.intervals -o {sample}.realign.bam $DBQ
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} $DBQ
 rm -f {sample}.realign.bam
 bgzip -@ {threads} {sample}.unifiedgenotyper.vcf
 '''
@@ -1075,9 +1098,9 @@ if [ ! -s "$OLDPWD/{input[1]}" ]; then
 fi
 DBQ=""
 if [ -n "{config.gatk_ug_defaultbasequalities}" ]; then DBQ="--defaultBaseQualities {config.gatk_ug_defaultbasequalities}"; fi
-gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals $DBQ
-gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T IndelRealigner -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -targetIntervals {sample}.intervals -o {sample}.realign.bam $DBQ
-gatk3 -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} $DBQ
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T RealignerTargetCreator -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -nt {threads} -o {sample}.intervals $DBQ
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T IndelRealigner -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -targetIntervals {sample}.intervals -o {sample}.realign.bam $DBQ
+gatk3 -Xmx$(( {effective_memory_mb} / 1024 ))g -T UnifiedGenotyper -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I {sample}.realign.bam -o {sample}.unifiedgenotyper.vcf -nt {threads} --genotype_likelihoods_model {config.gatk_ug_genotype_model} -stand_call_conf {config.gatk_call_conf} --sample_ploidy {config.gatk_ploidy} -dcov {config.gatk_downsample} --output_mode {config.gatk_ug_out_mode} $DBQ
 rm -f {sample}.realign.bam
 bgzip -@ {threads} {sample}.unifiedgenotyper.vcf
 '''
@@ -1107,7 +1130,7 @@ if [ ! -s "$OLDPWD/{input[1]}" ]; then
   echo "[oxo-flow-eager] error: canonical genotyping input BAM index missing: {input[1]}" >&2
   exit 1
 fi
-gatk HaplotypeCaller --java-options "-Xmx$(( {effective_memory_mb} * 3 / 4 ))m" -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -O {sample}.haplotypecaller.vcf -stand-call-conf {config.gatk_call_conf} --sample-ploidy {config.gatk_ploidy} --output-mode {config.gatk_hc_out_mode} --emit-ref-confidence {config.gatk_hc_emitrefconf}
+gatk HaplotypeCaller --java-options "-Xmx$(( {effective_memory_mb} / 1024 ))G" -R "$OLDPWD/results/reference_genome/fasta_index/reference.fa" -I "$OLDPWD/{input[0]}" -O {sample}.haplotypecaller.vcf -stand-call-conf {config.gatk_call_conf} --sample-ploidy {config.gatk_ploidy} --output-mode {config.gatk_hc_out_mode} --emit-ref-confidence {config.gatk_hc_emitrefconf}
 bgzip -@ {threads} {sample}.haplotypecaller.vcf
 '''
 tags = ["genotyping"]
@@ -1321,7 +1344,7 @@ if [ ! -s "{sample}.unifiedgenotyper.vcf" ]; then
   echo "[oxo-flow-eager] error: failed to decompress {input[0]} in results/consensus_sequence." >&2
   exit 1
 fi
-vcf2genome -Xmx$(( {effective_memory_mb} * 3 / 4 ))m -draft "{sample}.fasta" -draftname "{sample}" -in "{sample}.unifiedgenotyper.vcf" -minc {config.vcf2genome_minc} -minfreq {config.vcf2genome_minfreq} -minq {config.vcf2genome_minq} -ref "$ROOT/results/reference_genome/fasta_index/reference.fa" -refMod "{sample}.fasta_refmod.fasta" -uncertain "{sample}.fasta_uncertainty.fasta"
+vcf2genome -Xmx$(( {effective_memory_mb} / 1024 ))g -draft "{sample}.fasta" -draftname "{sample}" -in "{sample}.unifiedgenotyper.vcf" -minc {config.vcf2genome_minc} -minfreq {config.vcf2genome_minfreq} -minq {config.vcf2genome_minq} -ref "$ROOT/results/reference_genome/fasta_index/reference.fa" -refMod "{sample}.fasta_refmod.fasta" -uncertain "{sample}.fasta_uncertainty.fasta"
 if [ ! -s "{sample}.fasta" ]; then
   echo "[oxo-flow-eager] error: vcf2genome produced no consensus FASTA '{sample}.fasta'." >&2
   exit 1
@@ -1376,7 +1399,7 @@ if [ -z "$REF_ANNOT" ]; then REF_ANNOT="NA"; fi
 if [ -z "$REF_EXCL" ]; then REF_EXCL="NA"; fi
 WRITE_FREQS="F"
 if [ "{config.write_allele_frequencies}" = "true" ]; then WRITE_FREQS="T"; fi
-multivcfanalyzer -Xmx$(( {effective_memory_mb} * 3 / 4 ))m "$SNP_EFF" "$(rootpath "results/reference_genome/fasta_index/reference.fa")" "$REF_ANNOT" . "$WRITE_FREQS" {config.min_genotype_quality} {config.min_base_coverage} {config.min_allele_freq_hom} {config.min_allele_freq_het} "$REF_EXCL" *.vcf
+multivcfanalyzer -Xmx$(( {effective_memory_mb} / 1024 ))g "$SNP_EFF" "$(rootpath "results/reference_genome/fasta_index/reference.fa")" "$REF_ANNOT" . "$WRITE_FREQS" {config.min_genotype_quality} {config.min_base_coverage} {config.min_allele_freq_hom} {config.min_allele_freq_het} "$REF_EXCL" *.vcf
 if [ ! -s snpTable.tsv ]; then
   echo "[oxo-flow-eager] error: multivcfanalyzer produced no snpTable.tsv." >&2
   exit 1
@@ -1394,11 +1417,23 @@ time_limit = "24h"
 
 # ------------------------------------------------------------------
 # B24  SEXDETERMINE_PREP / SEXDETERMINE (params.run_sexdeterrmine)
-#      Upstream: per-library BAM rename to *_<strandedness>strand.bam, then
+#      Upstream: per-library BAM rename to ${bam.baseName}_${strandedness}strand.bam
+#      (Nextflow baseName strips only the last extension), then
 #      samtools depth -aa -q30 -Q30 [-b bed] -f bamlist.txt | sexdeterrmine
 #      -f bamlist.txt > SexDet.txt (Sex.DetERRmine also writes
-#      sexdeterrmine.json). The cohort rule reproduces the upstream
-#      strandedness-suffixed BAM names in its private scratch.
+#      sexdeterrmine.json). The prep rules stage the BAM at the canonical
+#      port path results/sexdeterrmine_prep/{sample}.bam; the cohort rule
+#      reconstructs the upstream base from the active config and symlinks
+#      that canonical BAM in private scratch under the upstream label:
+#        run_trim_bam=true, udg_type none/half -> {sample}_udg{udg}.trimmed
+#        skip_deduplication=true, filtering   -> {sample}.filtered
+#        skip_deduplication=true, no filtering -> {sample}_PE.mapped
+#          (BAM pass-through instead uses the user-supplied BAM base,
+#           because upstream indexinputbam keeps the input file name)
+#        otherwise (dedup/markduplicates/full) -> {sample}_rmdup
+#      followed by _<single|double>strand.bam. (Upstream library_merge/
+#      additional_library_merge labels are not applicable: one library per
+#      sample port limitation.)
 # ------------------------------------------------------------------
 [[rules]]
 name = "sexdeterrmine_prep"
@@ -1501,8 +1536,24 @@ for f in {input}; do
     echo "[oxo-flow-eager] error: sexdeterrmine BAM missing/empty: $src" >&2
     exit 1
   fi
-  base=$(basename "$src" .bam)
-  ln -s "$src" "$SCRATCH/${base}_${STRANDEDNESS}strand.bam"
+  sample_id=$(basename "$src" .bam)
+  if [ "{config.run_trim_bam}" = "true" ] && [ "{config.udg_type}" != "full" ]; then
+    upstream_base="${sample_id}_udg{config.udg_type}.trimmed"
+  elif [ "{config.skip_deduplication}" = "true" ]; then
+    if [ "{config.run_bam_filtering}" = "true" ]; then
+      upstream_base="${sample_id}.filtered"
+    elif [ "{config.bam_input}" = "true" ] && [ "{config.run_convertinputbam}" != "true" ]; then
+      # Upstream indexinputbam keeps the user-supplied BAM file name, so
+      # with no filtering this branch is labelled from that input base.
+      ib_name=$(basename "{config.input_bam}")
+      upstream_base="${ib_name%.*}"
+    else
+      upstream_base="${sample_id}_PE.mapped"
+    fi
+  else
+    upstream_base="${sample_id}_rmdup"
+  fi
+  ln -s "$src" "$SCRATCH/${upstream_base}_${STRANDEDNESS}strand.bam"
   count=$((count + 1))
 done
 if [ "$count" -eq 0 ]; then
@@ -1587,7 +1638,7 @@ if [ "$MT_PRESENT" -ne 1 ]; then
   echo "[oxo-flow-eager] error: mtnucratio target identifier '{config.mtnucratio_header}' is absent from the BAM @SQ headers; refusing fake-success outputs (use a reference with that contig or set mtnucratio_header)." >&2
   exit 1
 fi
-if mtnucratio -Xmx$(( {effective_memory_mb} * 3 / 4 ))m "$BAM" "{config.mtnucratio_header}" > "$SCRATCH/mtnucratio.log" 2>&1; then
+if mtnucratio -Xmx$(( {effective_memory_mb} / 1024 ))g "$BAM" "{config.mtnucratio_header}" > "$SCRATCH/mtnucratio.log" 2>&1; then
   rc=0
 else
   rc=$?

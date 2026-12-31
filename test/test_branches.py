@@ -627,7 +627,10 @@ def plan_matrix(sb):
          ["bwa_aln_noar", "bwamem", "bowtie2", "circularmapper",
           "fastp", "dedup_passthrough", "input_reads_lanemerge", "input_reads_convert",
           "indexinputbam", "mapping_reads_prear", "mapping_reads_postar",
-          "mapping_reads_postar_noar", "endor_spy_filtered", "qualimap_trimmed"]),
+          "mapping_reads_postar_noar", "endor_spy_filtered", "qualimap_trimmed",
+          "adapter_removal_fastp", "mapping_reads_ar_fastp",
+          "fastqc_after_clipping_fastp", "post_ar_fastq_trimming_fastp",
+          "fastqc_after_clipping_postar"]),
         ("mapper=bwamem", ["mapper=bwamem"],
          ["bwamem", "adapter_removal", "mapping_reads_ar", "samtools_flagstat",
           "markduplicates", "preseq", "damageprofiler", "qualimap"],
@@ -666,8 +669,10 @@ def plan_matrix(sb):
           "markduplicates", "damageprofiler"],
          ["circularmapper_noar", "adapter_removal"]),
         ("fastp", ["complexity_filter_poly_g=true", "colour_chemistry=2"],
-         ["fastp", "pre_ar_reads_fastp", "adapter_removal", "mapping_reads_ar", "bwa_aln"],
-         ["pre_ar_reads_input"]),
+         ["fastp", "pre_ar_reads_fastp", "adapter_removal_fastp",
+          "mapping_reads_ar_fastp", "fastqc_after_clipping_fastp", "bwa_aln"],
+         ["pre_ar_reads_input", "adapter_removal", "mapping_reads_ar",
+          "fastqc_after_clipping"]),
         ("lanemerge", ["run_lanemerge=true"],
          ["lanemerge", "lanemerge_r2", "input_reads_lanemerge", "adapter_removal"],
          ["input_reads_raw"]),
@@ -701,12 +706,22 @@ def plan_matrix(sb):
         ("hostremoval+bwamem", ["hostremoval_input_fastq=true", "mapper=bwamem"],
          ["bwamem", "hostremoval_input_fastq"], []),
         ("post_ar", ["run_post_ar_trimming=true"],
-         ["post_ar_fastq_trimming", "mapping_reads_postar", "fastqc_after_clipping",
-          "bwa_aln"],
-         ["post_ar_fastq_trimming_noar", "mapping_reads_ar"]),
+         ["post_ar_fastq_trimming", "mapping_reads_postar",
+          "fastqc_after_clipping_postar", "bwa_aln"],
+         ["post_ar_fastq_trimming_noar", "post_ar_fastq_trimming_fastp",
+          "mapping_reads_ar", "fastqc_after_clipping"]),
         ("post_ar+skip_ar", ["run_post_ar_trimming=true", "skip_adapterremoval=true"],
          ["post_ar_fastq_trimming_noar", "mapping_reads_postar_noar", "bwa_aln"],
-         ["post_ar_fastq_trimming", "mapping_reads_prear", "fastqc_after_clipping"]),
+         ["post_ar_fastq_trimming", "post_ar_fastq_trimming_fastp",
+          "mapping_reads_prear", "fastqc_after_clipping",
+          "fastqc_after_clipping_postar"]),
+        ("fastp+post_ar", ["complexity_filter_poly_g=true", "colour_chemistry=2",
+                           "run_post_ar_trimming=true"],
+         ["fastp", "pre_ar_reads_fastp", "adapter_removal_fastp",
+          "post_ar_fastq_trimming_fastp", "mapping_reads_postar",
+          "fastqc_after_clipping_postar", "bwa_aln"],
+         ["adapter_removal", "post_ar_fastq_trimming", "mapping_reads_ar_fastp",
+          "fastqc_after_clipping_fastp"]),
         ("pileupcaller", ["run_genotyping=true", "genotyping_tool=pileupcaller"],
          ["genotyping_pileupcaller", "eigenstrat_snp_coverage"], []),
         ("pileupcaller+skip_dedup",
@@ -829,14 +844,14 @@ def default_chain(sb):
     ok(sb.path("results/pre_ar_reads/S1_R1.fastq.gz").read_bytes() == raw1.read_bytes(),
        "pre_ar_reads R1 must be byte-identical to read_input when fastp is off")
     ok(sb.path("results/mapping_reads/S1_R1.fastq.gz").read_bytes()
-       == sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz").read_bytes(),
+       == sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.combined.fq.gz").read_bytes(),
        "mapping_reads R1 must copy the AdapterRemoval combined read")
     ok(sb.path("results/mapping_reads/S1_R2.fastq.gz").stat().st_size == 0,
        "collapsed mapping_reads R2 placeholder must be empty")
     ar = calls_of(calls, "AdapterRemoval")
     ok(len(ar) == 1 and "results/pre_ar_reads/S1_R1.fastq.gz" in " ".join(ar[0]["args"]),
        f"AdapterRemoval must consume pre_ar_reads, got {flattened(ar)}")
-    combined_path = sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz")
+    combined_path = sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.combined.fq.gz")
     try:
         gzip.decompress(combined_path.read_bytes())
         ok(True, "AdapterRemoval combined output must be valid gzip")
@@ -849,7 +864,7 @@ def default_chain(sb):
        f"AdapterRemoval combined part order/content wrong: {[l.split('|',1)[0] for l in combined]}")
     ok(all(l.split("|")[2] == gz_first_line(raw1) for l in combined),
        "AdapterRemoval combined must carry the raw R1 read marker (input provenance)")
-    ok(sb.path("results/adapterremoval/output/S1_R1_L0.pe.settings").exists(),
+    ok(sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.settings").exists(),
        "adapter settings output missing")
     ok(has_call(calls, "rename", "S1_R1_raw_fastqc"), "fastqc raw rename not invoked")
     ok(sb.path("results/fastqc/input_fastq/zips/S1_R1_raw_fastqc.zip").exists(),
@@ -886,8 +901,8 @@ def default_chain(sb):
         ok(False, "default chain must produce results/endorspy/S1_endogenous_dna_mqc.json")
     ok(sb.path("results/multiqc/endorspy/S1_endogenous_dna_mqc.json").exists(),
        "default MultiQC must stage unconditional endorspy JSON")
-    ok(sb.path("results/fastqc/after_clipping/zips/S1_R1_L0.pe.combined_fastqc.zip").exists()
-       and sb.path("results/fastqc/after_clipping/S1_R1_L0.pe.combined_fastqc.html").exists(),
+    ok(sb.path("results/fastqc/after_clipping/zips/S1_R1.fastq_L0.pe.combined_fastqc.zip").exists()
+       and sb.path("results/fastqc/after_clipping/S1_R1.fastq_L0.pe.combined_fastqc.html").exists(),
        "fastqc_after_clipping outputs missing")
     ok(sb.path("results/multiqc/multiqc_report.html").exists(), "multiqc report missing")
     ok(sb.path("results/multiqc/multiqc_data").is_dir()
@@ -1145,7 +1160,7 @@ def mapper_skipar_matrix(sb):
             continue
         ok(not calls_of(calls, "AdapterRemoval"),
            f"{mapper}+skip_ar: AdapterRemoval must not run")
-        ok(not sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz").exists(),
+        ok(not sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.combined.fq.gz").exists(),
            f"{mapper}+skip_ar: adapter_removal output must not exist")
         ok(sb.path("results/mapping_reads/S1_R1.fastq.gz").read_bytes()
            == sb.path("results/pre_ar_reads/S1_R1.fastq.gz").read_bytes()
@@ -1301,11 +1316,11 @@ def ar_flag_matrix(sb):
                     expected = ["collapsed.gz", "collapsed.truncated.gz",
                                 "singleton.truncated.gz", "pair1.truncated.gz",
                                 "pair2.truncated.gz"]
-                combined = read_lines(sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"))
+                combined = read_lines(sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.combined.fq.gz"))
                 got = [l.split("|", 1)[0] for l in combined]
                 ok(got == expected, f"{label}: combined parts {got} != expected {expected}")
                 ok(len(combined) == len(expected), f"{label}: numeric part count mismatch")
-                ok(sb.path("results/adapterremoval/output/S1_R1_L0.pe.settings").exists(),
+                ok(sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.settings").exists(),
                    f"{label}: settings output missing")
                 pg = calls_of(calls, "pigz")
                 ok(any("-p" in c["args"] and c["args"][c["args"].index("-p") + 1] == "1"
@@ -1323,14 +1338,14 @@ def ar_flag_matrix(sb):
     (stale_base / "output").mkdir(parents=True, exist_ok=True)
     for part in ("collapsed.gz", "collapsed.truncated.gz", "singleton.truncated.gz",
                  "pair1.truncated.gz", "pair2.truncated.gz", "settings"):
-        (stale_base / f"S1_R1_L0.pe.{part}").write_text("STALE\n")
-    stale_combined = stale_base / "output/S1_R1_L0.pe.combined.fq.gz"
+        (stale_base / f"S1_R1.fastq_L0.pe.{part}").write_text("STALE\n")
+    stale_combined = stale_base / "output/S1_R1.fastq_L0.pe.combined.fq.gz"
     stale_combined.write_text("STALE_OUTPUT\n")
     res, _ = sb.run(target="adapter_removal_cohort_S1",
                     expect=1, env_extra={"STUB_FAIL": "AdapterRemoval"},
                     label="AR failure injection")
     ok(not stale_combined.exists(), "stale declared AdapterRemoval output must be removed before run")
-    ok(not (stale_base / "S1_R1_L0.pe.collapsed.gz").exists(),
+    ok(not (stale_base / "S1_R1.fastq_L0.pe.collapsed.gz").exists(),
        "stale AdapterRemoval part files must be removed before run")
     res, calls = sb.run(target="adapter_removal_cohort_S1", rerun=True,
                         label="AR recovery rerun")
@@ -1343,7 +1358,7 @@ def ar_flag_matrix(sb):
                     env_extra={"STUB_AR_SKIP_PART": "collapsed.gz"},
                     label="AR missing part fail-closed")
     ok(res.returncode != 0, "missing AdapterRemoval part must fail the cat step")
-    ok(not sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz").exists(),
+    ok(not sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.combined.fq.gz").exists(),
        "failed AR must not leave a declared combined output")
 
 
@@ -1354,7 +1369,7 @@ def input_precedence_stale(sb):
     stale_paths = [
         "results/convert_bam/S1_R1.fastq.gz", "results/convert_bam/S1_R2.fastq.gz",
         "results/lanemerging/S1_R1_lanemerged.fq.gz", "results/lanemerging/S1_R2_lanemerged.fq.gz",
-        "results/FastP/S1_R1.pG.fq.gz", "results/FastP/S1_R2.pG.fq.gz",
+        "results/FastP/S1_R1.fastq.pG.fq.gz", "results/FastP/S1_R2.fastq.pG.fq.gz",
     ]
     for rel in stale_paths:
         p = sb.path(rel)
@@ -1366,7 +1381,7 @@ def input_precedence_stale(sb):
         ar = calls_of(calls, "AdapterRemoval")
         ok(ar and "results/pre_ar_reads/S1_R1.fastq.gz" in " ".join(ar[0]["args"]),
            "raw run must feed pre_ar_reads to AdapterRemoval despite stale intermediates")
-        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"))
+        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.combined.fq.gz"))
         ok("STALE" not in combined and raw1 in combined,
            "stale convert/lanemerge/FastP files leaked into raw adapter removal")
         ok(sb.path("results/read_input/S1_R1.fastq.gz").read_bytes()
@@ -1387,7 +1402,7 @@ def input_precedence_stale(sb):
         ok(sb.path("results/read_input/S1_R1.fastq.gz").read_bytes()
            == sb.path("test/fixtures/raw/S1_R1.fastq.gz").read_bytes(),
            "toggling back to raw must overwrite read_input despite old convert outputs")
-        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"))
+        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.combined.fq.gz"))
         ok(raw1 in combined and "FASTQ_CONVERT" not in combined,
            "stale converted reads leaked into raw run after toggle")
 
@@ -1419,11 +1434,13 @@ def input_precedence_stale(sb):
         ar = calls_of(calls, "AdapterRemoval")
         ok(ar and "results/pre_ar_reads/S1_R1.fastq.gz" in " ".join(ar[0]["args"]),
            "AdapterRemoval must consume pre_ar_reads staged from fastp")
-        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"))
+        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1.fastq.pG.fq_L0.pe.combined.fq.gz"))
         ok("FASTP" in combined and "STALE" not in combined,
            "fastp output must reach AdapterRemoval and stale inputs must not leak")
         ok(read_text_any(sb.path("results/pre_ar_reads/S1_R1.fastq.gz")).startswith("FASTP"),
            "pre_ar_reads_fastp content wrong")
+        ok(not sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.combined.fq.gz").exists(),
+           "fastp mode must not write the fastp-off AdapterRemoval output")
 
     # run_lanemerge executed: merged bytes = concatenated lanes; staged on.
     sb.clean()
@@ -1469,7 +1486,7 @@ def input_precedence_stale(sb):
         ok(sb.path("results/read_input/S1_R1.fastq.gz").exists()
            and "FASTQ_CONVERT" in read_text_any(sb.path("results/read_input/S1_R1.fastq.gz")),
            "read_input must be staged from convert_bam")
-        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"))
+        combined = read_text_any(sb.path("results/adapterremoval/output/S1_R1.fastq_L0.pe.combined.fq.gz"))
         ok("FASTQ_CONVERT" in combined, "converted reads must reach AdapterRemoval")
         ar = calls_of(calls, "AdapterRemoval")
         ok(ar and "test/fixtures/raw" not in " ".join(ar[0]["args"]),
@@ -2048,7 +2065,7 @@ def post_ar_and_filter_executed(sb):
         ok(len(fp) == 1, f"post_ar collapsed wiring: fastp call count {len(fp)}")
         pargs = fp[0]["args"] if fp else []
         ok("--in1" in pargs and "--in2" not in pargs
-           and "results/adapterremoval/output/S1_R1_L0.pe.combined.fq.gz"
+           and "results/adapterremoval/output/S1_R1.fastq_L0.pe.combined.fq.gz"
                in pargs[pargs.index("--in1") + 1],
            f"post_ar collapsed wiring: wrong fastp input {pargs}")
         po = sb.path("results/post_ar_fastq_trimmed/S1_L0_R1_postartrimmed.fq.gz")
@@ -2066,11 +2083,14 @@ def post_ar_and_filter_executed(sb):
         ok(any(c["args"][0] == "samse" for c in alns),
            "post_ar collapsed mapping should use collapsed samse branch")
         fqcs = calls_of(calls, "fastqc")
-        ok(any("results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"])
-               for c in fqcs),
-           f"fastqc_after_clipping must consume post-AR mapping_reads: {flattened(fqcs)}")
-        ok(sb.path("results/fastqc/after_clipping/zips/S1_R1_L0.pe.combined_fastqc.zip").exists(),
+        ok(any("results/post_ar_fastq_trimmed/S1_L0_R1_postartrimmed.fq.gz"
+               in " ".join(c["args"]) for c in fqcs),
+           f"fastqc_after_clipping must consume post-AR output: {flattened(fqcs)}")
+        ok(sb.path("results/fastqc/after_clipping/zips/S1_L0_R1_postartrimmed_fastqc.zip").exists()
+           and sb.path("results/fastqc/after_clipping/S1_L0_R1_postartrimmed_fastqc.html").exists(),
            "fastqc_after_clipping post-AR output missing")
+        ok(not sb.path("results/fastqc/after_clipping/zips/S1_R1.fastq_L0.pe.combined_fastqc.zip").exists(),
+           "post-AR mode must not write the pre-postAR FastQC output")
 
     # full noar post-AR wiring: post_ar_noar -> mapping_reads_postar_noar -> paired bwa
     sb.clean()
@@ -2104,7 +2124,8 @@ def post_ar_and_filter_executed(sb):
         ok(not any("results/mapping_reads/S1_R1.fastq.gz" in " ".join(c["args"])
                    for c in calls_of(calls, "fastqc")),
            "fastqc_after_clipping must stay off when skip_adapterremoval=true")
-        ok(not sb.path("results/fastqc/after_clipping/zips/S1_R1_L0.pe.combined_fastqc.zip").exists(),
+        ok(not sb.path("results/fastqc/after_clipping/zips/S1_R1.fastq_L0.pe.combined_fastqc.zip").exists()
+           and not sb.path("results/fastqc/after_clipping/zips/S1_L0_R1_postartrimmed_fastqc.zip").exists(),
            "fastqc_after_clipping output must not exist in skip_adapterremoval post-AR mode")
 
     # unzip_reference executed with a real gzip-compressed reference

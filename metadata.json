@@ -26,6 +26,7 @@
   ],
   "scope": [
     "adapter_removal",
+    "adapter_removal_fastp",
     "bam_trim",
     "bcftools_stats",
     "bedtools_coverage",
@@ -47,6 +48,8 @@
     "fastp",
     "fastqc",
     "fastqc_after_clipping",
+    "fastqc_after_clipping_fastp",
+    "fastqc_after_clipping_postar",
     "genotyping_angsd",
     "genotyping_freebayes",
     "genotyping_hc",
@@ -78,6 +81,7 @@
     "mapdamage_calculation",
     "mapdamage_rescaling",
     "mapping_reads_ar",
+    "mapping_reads_ar_fastp",
     "mapping_reads_postar",
     "mapping_reads_postar_noar",
     "mapping_reads_prear",
@@ -93,6 +97,7 @@
     "pmdtools",
     "pmdtools_masked",
     "post_ar_fastq_trimming",
+    "post_ar_fastq_trimming_fastp",
     "post_ar_fastq_trimming_noar",
     "pre_ar_reads_fastp",
     "pre_ar_reads_input",
@@ -116,7 +121,7 @@
     "output_documentation / get_software_versions: nf-core boilerplate docs and Nextflow version-scraping processes; no analytical value and no oxo-flow equivalent (versions are available via oxo-flow report)",
     "library_merge / additional_library_merge / seqtype_merge: the port's data model has one library per sample and is paired-end only, so there are no per-library or mixed-PE/SE BAMs to merge; declare each library as its own sample or pre-merge upstream"
   ],
-  "rule_count": 85,
+  "rule_count": 90,
   "tools": [
     "fastqc",
     "adapterremoval",
