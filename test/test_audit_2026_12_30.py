@@ -207,7 +207,7 @@ def static_tests():
        "genotyping_ug_rg must consume picard RG BAM and its index")
 
     total_rules = len(re.findall(r"^\[\[rules\]\]", main + "\n" + rules, re.M))
-    ok(meta.get("rule_count") == total_rules == 85,
+    ok(meta.get("rule_count") == total_rules == 90,
        f"metadata rule_count ({meta.get('rule_count')}) != parsed rules ({total_rules})")
     parsed_rule_names = []
     for text in (main, rules):

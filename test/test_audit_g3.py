@@ -720,14 +720,14 @@ def remaining_branch_tests(sb):
         tlines = txt.read_text().splitlines() if txt.exists() else []
         tb.ok(
             tlines and tlines[0].startswith("#Sample\t#SnpsAut\t#SNPsX")
-            and any(line.startswith("S1_doublestrand.bam\t") for line in tlines)
-            and any(line.startswith("S2_doublestrand.bam\t") for line in tlines),
+            and any(line.startswith("S1_rmdup_doublestrand.bam\t") for line in tlines)
+            and any(line.startswith("S2_rmdup_doublestrand.bam\t") for line in tlines),
             f"SexDet.txt missing upstream header/renamed BAM rows: {tlines[:4]}",
         )
         jdata = json.loads(js.read_text()) if js.exists() else {}
         tb.ok(
             jdata.get("Metadata", {}).get("tool_name") == "Sex.DetERRmine"
-            and "S1_doublestrand.bam" in jdata and "S2_doublestrand.bam" in jdata,
+            and "S1_rmdup_doublestrand.bam" in jdata and "S2_rmdup_doublestrand.bam" in jdata,
             f"sexdeterrmine.json missing upstream metadata/sample keys: {jdata.keys()}",
         )
         depth_calls = [c for c in tb.calls_of(calls, "samtools")
@@ -969,10 +969,10 @@ def mapdamage_pmdtools_branch_tests(sb):
         txt = sb.path("results/sex_determination/SexDet.txt")
         tb.ok(
             txt.exists() and any(
-                line.startswith("S1_singlestrand.bam\t")
+                line.startswith("S1_rmdup_singlestrand.bam\t")
                 for line in txt.read_text().splitlines()
             ),
-            "single_stranded=true must name BAMs *_singlestrand.bam in SexDet.txt",
+            "single_stranded=true must name BAMs *_rmdup_singlestrand.bam in SexDet.txt",
         )
         tb.ok(
             sb.path("results/deduplication/S1/S1_rmdup.bam").exists(),
