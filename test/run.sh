@@ -155,4 +155,7 @@ python3 test/test_audit_2026_12_30.py --engine "$OXO"
 echo "==> executed 2026-12-31 audit tests (SexDet labels, base-derived naming, full-memory Java heaps)"
 python3 test/test_audit_2026_12_31.py --engine "$OXO"
 
+echo "==> executed 2026-12-31 P3 audit tests (manifest/README consistency, unported params, bundled helper)"
+python3 test/test_audit_2026_12_31_p3.py --engine "$OXO"
+
 echo "PASS"

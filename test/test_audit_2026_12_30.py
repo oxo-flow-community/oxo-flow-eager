@@ -43,6 +43,7 @@ ok = tb.ok
 HELPER_SHA256 = {
     "scripts/endorS.py": "c35a4eb8c5177fe9a2a51c95e6231da936940083596d0dfcd6a2e66bf47a703d",
     "scripts/extract_map_reads.py": "000276b60971357634f5568b984e953897aca8828c0d86be9f33424a6ed8452c",
+    "scripts/filter_bam_fragment_length.py": "b79f3b69c81a4096920b28d66f64f4bfef280a59c1a5de0ae4ec2bfa9ae2dd91",
 }
 
 
@@ -102,7 +103,8 @@ def static_tests():
             ok(got == want, f"{rel} sha256 mismatch: {got} != {want}")
             ok(bool(p.stat().st_mode & 0o111), f"{rel} must be executable")
     ok("Aida Andrades Valtueña" in notice and "Maxime Borry" in notice
-       and "Thiseas C. Lamnidis" in notice,
+       and "Thiseas C. Lamnidis" in notice
+       and "filter_bam_fragment_length.py" in notice,
        "NOTICE must retain MIT attribution for all bundled helper scripts")
 
     ok("run_endor_spy" not in main and "run_endor_spy" not in rules,
@@ -207,7 +209,7 @@ def static_tests():
        "genotyping_ug_rg must consume picard RG BAM and its index")
 
     total_rules = len(re.findall(r"^\[\[rules\]\]", main + "\n" + rules, re.M))
-    ok(meta.get("rule_count") == total_rules == 90,
+    ok(meta.get("rule_count") == total_rules == 93,
        f"metadata rule_count ({meta.get('rule_count')}) != parsed rules ({total_rules})")
     parsed_rule_names = []
     for text in (main, rules):
@@ -228,8 +230,8 @@ def static_tests():
     workflow_desc = main.split("[workflow]", 1)[1].split("[config]", 1)[0]
     ok("unconditional endorSpy" in workflow_desc,
        "workflow description must mention unconditional endorSpy")
-    ok("All 171 `[config]` keys" in readme,
-       "README must document the 171-key config table")
+    ok("All 181 `[config]` keys" in readme,
+       "README must document the 181-key config table")
     ok("Transactional" not in notice and "MIT" in notice,
        "NOTICE license header intact")
 

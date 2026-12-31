@@ -57,9 +57,12 @@ JAVA_RULES = {
     "circularmapper": ("-Xmx", "g", "gb", 1),
     "picard_addorreplacereadgroups": ("-Xmx", "g", "gb", 1),
     "genotyping_ug": ("-Xmx", "g", "gb", 3),
+    "genotyping_ug_keep_realign": ("-Xmx", "g", "gb", 3),
     "genotyping_ug_rg": ("-Xmx", "g", "gb", 3),
+    "genotyping_ug_rg_keep_realign": ("-Xmx", "g", "gb", 3),
     "genotyping_hc": ("-Xmx", "G", "gb", 1),
     "vcf2genome": ("-Xmx", "g", "gb", 1),
+    "vcf2genome_named_outfile": ("-Xmx", "g", "gb", 1),
     "multivcfanalyzer": ("-Xmx", "g", "gb", 1),
     "mtnucratio": ("-Xmx", "g", "gb", 1),
     "metagenomic_complexity_filter": ("-Xmx", "g", "gb", 1),
@@ -83,9 +86,12 @@ UPSTREAM_JAVA_RESOURCES = {
     "circularmapper": (4, 8192),
     "picard_addorreplacereadgroups": (1, 1024),
     "genotyping_ug": (2, 4096),
+    "genotyping_ug_keep_realign": (2, 4096),
     "genotyping_ug_rg": (2, 4096),
+    "genotyping_ug_rg_keep_realign": (2, 4096),
     "genotyping_hc": (2, 4096),
     "vcf2genome": (2, 4096),
+    "vcf2genome_named_outfile": (2, 4096),
     "multivcfanalyzer": (2, 4096),
     "mtnucratio": (1, 4096),
     "metagenomic_complexity_filter": (2, 4096),
@@ -303,8 +309,8 @@ def static_tests():
        "no Java heap may retain a 3/4 task-memory cap")
     errs = source_heap_errors(infos)
     ok(not errs, f"static Java heap flags mismatch upstream: {errs}")
-    ok(sum(JAVA_RULES[r][3] for r in JAVA_RULES) == 26,
-       "regression coverage list must account for all 26 explicit heap flags")
+    ok(sum(JAVA_RULES[r][3] for r in JAVA_RULES) == 33,
+       "regression coverage list must account for all 33 explicit heap flags")
 
     for rule, (cpu, mem_mb) in UPSTREAM_JAVA_RESOURCES.items():
         info = infos.get(rule, {})
@@ -341,8 +347,8 @@ def static_tests():
        "README must describe upstream labels and the port default resources")
 
     meta = json.loads((REPO / "metadata.json").read_text(encoding="utf-8"))
-    ok(meta.get("rule_count") == len(re.findall(r"^\[\[rules\]\]", combined, re.M)) == 90,
-       "metadata rule_count must match parsed rules (90)")
+    ok(meta.get("rule_count") == len(re.findall(r"^\[\[rules\]\]", combined, re.M)) == 93,
+       "metadata rule_count must match parsed rules (93)")
     for new_rule in ("adapter_removal_fastp", "mapping_reads_ar_fastp",
                      "fastqc_after_clipping_fastp", "fastqc_after_clipping_postar",
                      "post_ar_fastq_trimming_fastp"):
@@ -368,9 +374,12 @@ EXEC_HEAP_SPEC = {
     "circularmapper": ("realignsamfile", None, "-Xmx", "g", 1),
     "picard_addorreplacereadgroups": ("picard", "AddOrReplaceReadGroups", "-Xmx", "g", 1),
     "genotyping_ug": ("gatk3", None, "-Xmx", "g", 3),
+    "genotyping_ug_keep_realign": ("gatk3", None, "-Xmx", "g", 3),
     "genotyping_ug_rg": ("gatk3", None, "-Xmx", "g", 3),
+    "genotyping_ug_rg_keep_realign": ("gatk3", None, "-Xmx", "g", 3),
     "genotyping_hc": ("gatk", "HaplotypeCaller", "-Xmx", "G", 1),
     "vcf2genome": ("vcf2genome", None, "-Xmx", "g", 1),
+    "vcf2genome_named_outfile": ("vcf2genome", None, "-Xmx", "g", 1),
     "multivcfanalyzer": ("multivcfanalyzer", None, "-Xmx", "g", 1),
     "mtnucratio": ("mtnucratio", None, "-Xmx", "g", 1),
     "metagenomic_complexity_filter": ("bbduk.sh", None, "-Xmx", "g", 1),
@@ -479,7 +488,7 @@ def debug_and_memory_tests(sb):
     # Mutation: revert every heap expression to the old 3/4 cap + old units.
     try:
         n = mutate_old_heap_in_dir(sb.wd)
-        ok(n == 26, f"heap mutation should rewrite all 26 heap expressions, rewrote {n}")
+        ok(n == 33, f"heap mutation should rewrite all 33 heap expressions, rewrote {n}")
         mutated_infos = read_rule_infos(sb.wd)
         rc, out = run_debug(sb)
         ok(rc == 0, f"engine debug failed on heap mutant: rc={rc} tail={out[-800:]}")
@@ -559,6 +568,23 @@ def executed_heap_tests(sb):
              samples="first:2",
              min_calls={"genotyping_ug_rg": 6,
                         "picard_addorreplacereadgroups": 2})
+    run_case("heap UG keep realign",
+             ["run_genotyping=true", "genotyping_tool=ug",
+              "gatk_ug_keep_realign_bam=true"],
+             "genotyping_ug_keep_realign_cohort_S1", ["genotyping_ug_keep_realign"])
+    run_case("heap UG rg keep realign",
+             ["run_genotyping=true", "genotyping_tool=ug",
+              "run_multivcfanalyzer=true", "gatk_ug_keep_realign_bam=true"],
+             None, ["picard_addorreplacereadgroups",
+                    "genotyping_ug_rg_keep_realign"],
+             samples="first:2",
+             min_calls={"genotyping_ug_rg_keep_realign": 6,
+                        "picard_addorreplacereadgroups": 2})
+    run_case("heap vcf2genome named outfile",
+             ["run_genotyping=true", "genotyping_tool=ug",
+              "run_vcf2genome=true", "vcf2genome_outfile=custom"],
+             "vcf2genome_named_outfile_cohort_S1",
+             ["genotyping_ug", "vcf2genome_named_outfile"])
     run_case("heap HC", ["run_genotyping=true", "genotyping_tool=hc"],
              "genotyping_hc_cohort_S1", ["genotyping_hc"])
     run_case("heap mtnucratio", ["run_mtnucratio=true"],
@@ -597,7 +623,7 @@ def executed_heap_tests(sb):
     saved = save_workflow_files(sb)
     try:
         n = mutate_old_heap_in_dir(sb.wd)
-        ok(n == 26, f"executed heap mutation rewrote {n} expressions, expected 26")
+        ok(n == 33, f"executed heap mutation rewrote {n} expressions, expected 33")
         mut_infos = read_rule_infos(sb.wd)
         sb.clean()
         res, calls = sb.run(samples="first:1", label="heap mutation old 3/4")

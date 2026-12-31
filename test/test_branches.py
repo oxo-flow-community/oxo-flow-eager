@@ -243,8 +243,8 @@ def readme_doc_checks(text, main, config, keys, allowed_unwired):
         ok(key not in rows, f"duplicate README config row for {key}")
         rows[key] = (default, notes)
     main_keys = set(keys)
-    ok(len(keys) == 171, f"expected 171 [config] keys, parsed {len(keys)}")
-    ok(len(rows) == 171, f"expected 171 README config rows, parsed {len(rows)}")
+    ok(len(keys) == 181, f"expected 181 [config] keys, parsed {len(keys)}")
+    ok(len(rows) == 181, f"expected 181 README config rows, parsed {len(rows)}")
     ok(set(rows) == main_keys,
        f"README config table keys differ from main.oxoflow: "
        f"missing={sorted(main_keys - set(rows))}, extra={sorted(set(rows) - main_keys)}")
@@ -405,6 +405,7 @@ def static_checks():
             config[key.strip()] = val
     upstream_defaults = {
         "single_end": False,
+        "bam": False,
         "udg_type": "none",
         "single_stranded": False,
         "colour_chemistry": 4,
@@ -450,6 +451,7 @@ def static_checks():
         "hostremoval_mode": "remove",
         "run_bam_filtering": False,
         "bam_mapping_quality_threshold": 0,
+        "bam_filter_minreadlength": 0,
         "bam_unmapped_type": "discard",
         "dedupper": "markduplicates",
         "dedup_all_merged": False,
@@ -496,6 +498,7 @@ def static_checks():
         "gatk_ug_genotype_model": "SNP",
         "gatk_ug_out_mode": "EMIT_VARIANTS_ONLY",
         "gatk_ug_defaultbasequalities": "",
+        "gatk_ug_keep_realign_bam": False,
         "freebayes_C": 1,
         "freebayes_g": 0,
         "freebayes_p": 2,
@@ -509,6 +512,8 @@ def static_checks():
         "angsd_fastamethod": "random",
         "run_bcftools_stats": True,
         "run_vcf2genome": False,
+        "vcf2genome_outfile": "",
+        "vcf2genome_header": "",
         "vcf2genome_minc": 5,
         "vcf2genome_minq": 30,
         "vcf2genome_minfreq": 0.8,
@@ -567,27 +572,27 @@ def static_checks():
         "multivcf_samples": ["S1", "S2"],  # fixture cohort selection
         "bam_input": False,  # upstream `bam=false` / null
         "input_bam": "",
+        "input": "",  # upstream null; unsupported alias with fail-fast guard
         "bcftools_stats_source": "auto",  # port auto-source selector
         "kraken2_db": "",
         "malt_db": "",  # upstream single `database`
         "sexdeterrmine_bedfile": "",  # upstream null
         "pmdtools_reference_mask": False,  # upstream null (off)
+        "snpcapture_bed": "",  # upstream null
+        "clip_adapters_list": "",  # upstream null
+        "gatk_dbsnp": "",  # upstream null
+        "additional_vcf_files": "",  # upstream null
     }
     for key, expected in documented_deviations.items():
         ok(key in config and config[key] == expected,
            f"documented deviation {key} must stay {expected!r}, got {config.get(key)!r}")
     ok("run_endor_spy" not in config,
        "run_endor_spy was removed: upstream endorSpy is unconditional and gated only by bam filtering")
-    # Upstream defaults intentionally not exposed (fixed representation or
-    # non-applicable upstream-only knobs); document rather than silently omit.
-    upstream_not_exposed = {
-        "bam_filter_minreadlength": "port implements upstream minreadlength-0 branches only",
-        "vcf2genome_outfile": "upstream default empty; port uses {sample}.fasta",
-        "vcf2genome_header": "upstream default empty; port uses sample name",
-        "clip_adapters_list": "upstream default null (single adapter pair only)",
-    }
-    for key, reason in upstream_not_exposed.items():
-        ok(key not in config, f"unexpected unlisted upstream key {key}: {reason}")
+    # All previously unexposed P3 upstream params are now declared config keys.
+    for key in ("bam_filter_minreadlength", "vcf2genome_outfile",
+                "vcf2genome_header", "clip_adapters_list", "snpcapture_bed",
+                "gatk_dbsnp", "gatk_ug_keep_realign_bam", "additional_vcf_files"):
+        ok(key in config, f"P3 upstream parameter {key} must be a declared [config] key")
     readme_doc_checks(text, main, config, keys, allowed_unwired)
 
 

@@ -61,7 +61,9 @@
     "genotyping_pileupcaller",
     "genotyping_pileupcaller_single",
     "genotyping_ug",
+    "genotyping_ug_keep_realign",
     "genotyping_ug_rg",
+    "genotyping_ug_rg_keep_realign",
     "hostremoval_input_fastq",
     "indexinputbam",
     "input_reads_convert",
@@ -114,14 +116,15 @@
     "sexdeterrmine_prep",
     "sexdeterrmine_prep_trimmed",
     "unzip_reference",
-    "vcf2genome"
+    "vcf2genome",
+    "vcf2genome_named_outfile"
   ],
   "excluded": [],
   "not_applicable": [
     "output_documentation / get_software_versions: nf-core boilerplate docs and Nextflow version-scraping processes; no analytical value and no oxo-flow equivalent (versions are available via oxo-flow report)",
     "library_merge / additional_library_merge / seqtype_merge: the port's data model has one library per sample and is paired-end only, so there are no per-library or mixed-PE/SE BAMs to merge; declare each library as its own sample or pre-merge upstream"
   ],
-  "rule_count": 90,
+  "rule_count": 93,
   "tools": [
     "fastqc",
     "adapterremoval",
@@ -148,7 +151,7 @@
   "description": "Ancient DNA (aDNA) analysis in one run: FastQC raw QC, optional fastp poly-G filtering (2-colour chemistry), AdapterRemoval clipping and paired-end merging, BWA aln mapping with aDNA parameters, MarkDuplicates or DeDup deduplication, preseq complexity curves, DamageProfiler damage estimation, Qualimap BAM QC, Endogenous DNA estimation (endorSpy, unconditional like upstream), and a final MultiQC report. Optional config-gated branches cover alternate mappers (bwa mem, Bowtie2, circularmapper), BAM input/convert, multi-lane merge, mapDamage/PMDTools, pileupCaller/GATK/FreeBayes/ANGSD genotyping with MultiVCFAnalyzer/VCF2Genome/bcftools stats, sex determination, contamination/mt/nuclear ratios, and Kraken2/MALT/MaltExtract metagenomic screening. The default path uses the nf-core/eager 2.5.3 top-level package pins in a single conda environment (envs/eager.yaml; not a full transitive lock). Same tool versions and equivalent analysis steps, invoked through oxo-flow.",
   "installation": {
     "engine": "oxo-flow >= 0.12.0 (default single-pair path; validated and CI-pinned on v0.38.0); the gated multi-lane mode run_lanemerge=true additionally requires oxo-flow >= 0.16.0 (input_groups support); on older engines the gate is inert and the default path is unchanged",
-    "toolchain": "conda — single pinned environment from envs/eager.yaml (upstream nf-core/eager 2.5.3 environment.yml package pins; env name eager) for the default path; optional branches use tools in the same env (angsd, contamination, samtools, sexdeterrmine) plus bundled scripts/assets; upstream helpers (scripts/endorS.py, scripts/extract_map_reads.py using env-pinned pysam/xopen, scripts/print_x_contamination.py, scripts/parse_snp_cov.py, scripts/kraken_parse.py, scripts/merge_kraken_res.py) are bundled verbatim under their MIT licenses and invoked directly; no helper is resolved from external PATH; conda or mamba required; oxo-flow auto-creates the content-addressed env on first use",
+    "toolchain": "conda — single pinned environment from envs/eager.yaml (upstream nf-core/eager 2.5.3 environment.yml package pins; env name eager) for the default path; optional branches use tools in the same env (angsd, contamination, samtools, sexdeterrmine) plus bundled scripts/assets; upstream helpers (scripts/endorS.py, scripts/extract_map_reads.py using env-pinned pysam/xopen, scripts/filter_bam_fragment_length.py using env-pinned pysam, scripts/print_x_contamination.py, scripts/parse_snp_cov.py, scripts/kraken_parse.py, scripts/merge_kraken_res.py) are bundled verbatim under their MIT licenses and invoked directly; no helper is resolved from external PATH; conda or mamba required; oxo-flow auto-creates the content-addressed env on first use",
     "requirements": [
       "reference genome FASTA; plain by default, or gzip-compressed with unzip_reference=true (decompressed + faidx'd into results/reference_genome/fasta_index/reference.fa); the workflow builds the .fai/.dict/BWA indices itself",
       "paired-end FASTQ pairs named <sample>_R1.fastq.gz / <sample>_R2.fastq.gz in raw_reads_dir (default test/fixtures/raw; sample = text before the _R1/_R2 suffix); inputs are staged into results/read_input/ by config-gated rules; single_end=true fails fast (paired-end only)",
@@ -160,7 +163,13 @@
       "compute: up to 4 CPUs / 8 GB RAM per rule (bwa_aln, kraken; upstream mc_huge is 32 CPUs / 256 GB, tune via CLI overrides); reference-index and MultiQC rules up to 8 GB; base default 1 CPU / 7 GB / 24 h",
       "conda or mamba for the pinned environment from envs/eager.yaml (created automatically on first use; not needed for validate/lint/dry-run); no Docker/Singularity required on the default path",
       "disk: results/ holds reference indices, mapped BAMs and reports — size grows with the reference genome and number of samples",
-      "optional — MultiVCFAnalyzer cohort selection: multivcf_samples defaults to [\"S1\", \"S2\"] and must be overridden for a different selected cohort; multivcfanalyzer is gated on gatk_ploidy=2 like upstream"
+      "optional — MultiVCFAnalyzer cohort selection: multivcf_samples defaults to [\"S1\", \"S2\"] and must be overridden for a different selected cohort; multivcfanalyzer is gated on gatk_ploidy=2 like upstream",
+      "optional — AdapterRemoval adapter list: clip_adapters_list=<path> overrides clip_forward_adaptor/clip_reverse_adaptor via --adapter-list in trim branches (ignored with skip_trim=true); missing/empty path fails fast",
+      "optional — Qualimap SNP-capture on-target metrics: snpcapture_bed=<bed> passes -gff to Qualimap bamqc; missing/empty path fails fast",
+      "optional — BAM fragment-length filtering: bam_filter_minreadlength=N (>0) runs bundled scripts/filter_bam_fragment_length.py on the mapped-alignment stream for the discard/fastq bam_unmapped_type branches (0 = off)",
+      "optional — GATK dbSNP annotation: gatk_dbsnp=<vcf> adds --dbsnp to UnifiedGenotyper and HaplotypeCaller; gatk_ug_keep_realign_bam=true keeps results/genotyping/<sample>.realign.bam (+ .bam.bai) beside the UG VCF",
+      "optional — VCF2Genome naming: vcf2genome_outfile=<suffix> selects the gated vcf2genome_named_outfile twin producing <sample>_<suffix>.fasta{,_refmod,_uncertainty}.gz (safe filename component only); vcf2genome_header=<text> sets -draftname",
+      "optional — MultiVCFAnalyzer extra VCFs: additional_vcf_files=<path-or-glob> includes extra .vcf.gz/.vcf files alongside the UG sample VCFs; no match/collision fails fast"
     ]
   },
   "repo_url": "https://github.com/oxo-flow-community/oxo-flow-eager",
